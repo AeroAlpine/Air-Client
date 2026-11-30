@@ -1,4 +1,4 @@
-<h1 align="center">Air Client Mirror of https://gitlab.com/aeroalpine-group/air-client </h1>
+<h1 align="center">Air Client</h1>
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/89dae206-827e-4909-95d3-ef8a4218c574" alt="Air Client – Hypixel SkyBlock mod and Fabric client logo" width="720" />
