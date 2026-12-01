@@ -9,6 +9,7 @@
 
 package baritone.pathing.movement.movements;
 
+import baritone.pathing.movement.WalkReach;
 import baritone.Baritone;
 import baritone.api.IBaritone;
 import baritone.api.pathing.movement.MovementStatus;
@@ -188,6 +189,15 @@ public class MovementLongJump extends Movement {
                 boolean cardinal = cx == x || cz == z;
                 int dist = Math.abs(cx - x) + Math.abs(cz - z);
                 if (cardinal && dist <= 4 && (d == 0 || d == 1) && context.allowParkour) return;
+                if (!cardinal && !Baritone.settings().longJumpDiagonal.value) return;
+                // off an edge a few blocks down: just walk off it (a fall), no jump
+                if (d <= -2 && centre < 4.0) return;
+                if (!cardinal && landingArea(context, cx, ly - 1, cz) < Baritone.settings().longJumpMinLandingArea.value) {
+                    return; // diagonal onto a 1-wide path: the sideways error drops us off it
+                }
+                if (WalkReach.shortcut(context, x, y, z, cx, ly, cz)) {
+                    return; // a shortcut across a turn: walk it
+                }
                 res.x = cx;
                 res.y = ly;
                 res.z = cz;
@@ -198,20 +208,15 @@ public class MovementLongJump extends Movement {
         }
     }
 
-    /**
-     * Horizontal distance the current velocity still carries the player (no keys: x0.91 per tick)
-     * until the feet are {@code above} blocks lower than now (gravity (vy - 0.08) * 0.98).
-     */
-    private static double coastDistance(net.minecraft.world.phys.Vec3 v, double above) {
-        double vh = Math.hypot(v.x, v.z), vy = v.y, y = 0, dist = 0;
-        for (int t = 0; t < 100; t++) {
-            y += vy;
-            dist += vh;
-            vy = (vy - 0.08) * 0.98;
-            vh *= 0.91;
-            if (vy < 0 && y <= -above) break;
+    /** Floor blocks in the 3x3 around a landing (the landing block included). */
+    private static int landingArea(CalculationContext context, int x, int y, int z) {
+        int n = 0;
+        for (int ox = -1; ox <= 1; ox++) {
+            for (int oz = -1; oz <= 1; oz++) {
+                if (MovementHelper.canWalkOn(context, x + ox, y, z + oz)) n++;
+            }
         }
-        return dist;
+        return n;
     }
 
     /** The two body blocks along the flight are free. */
@@ -284,9 +289,8 @@ public class MovementLongJump extends Movement {
     }
 
     /**
-     * Run to the edge, jump there, fly to the landing: sprint + forward while the landing is ahead,
-     * nothing once above it or past it (turning round in the air killed the speed and the jump fell
-     * short). Landing anywhere but the target block = replan.
+     * Run to the edge and jump. In flight, use the predicted landing error to apply forward or
+     * backward input while keeping the view directed along the jump.
      */
     @Override
     public MovementState updateState(MovementState state) {
@@ -314,47 +318,41 @@ public class MovementLongJump extends Movement {
         MovementHelper.moveTowards(ctx, state, dest);
         state.setInput(Input.SPRINT, true);
         // the keys move along the camera, which turns at a limited speed: only push where we look
-        double jx0 = dest.x - src.x, jz0 = dest.z - src.z;
-        float wantYaw = (float) Math.toDegrees(Math.atan2(-jx0, jz0));
+        double jx = dest.x - src.x, jz = dest.z - src.z;
+        double len = Math.hypot(jx, jz);
+        if (len == 0) return state.setStatus(MovementStatus.UNREACHABLE);
+        double ux = jx / len, uz = jz / len;
+        float wantYaw = (float) Math.toDegrees(Math.atan2(-ux, uz));
         // the direction we really move in this tick (Baritone's own, turn-limited rotation; the
         // camera is separate and smooth)
         float moveYaw = ((baritone.behavior.LookBehavior) baritone.getLookBehavior())
                 .plannedMoveYaw(new baritone.api.utils.Rotation(wantYaw, 10f));
         float off = Math.abs(net.minecraft.util.Mth.wrapDegrees(wantYaw - moveYaw));
-        // Look along the jump, forced: path smoothing aimed at a later path point ("carrot") and
-        // turned the camera - and with it the keys - up to 100 degrees away in mid air.
-        float lookYaw = wantYaw;
-        if (airborne && left > 1.0) {
-            // in the air: aim at the landing from where we are now (corrects a sideways take-off)
-            lookYaw = (float) Math.toDegrees(Math.atan2(-toX, toZ));
-        }
-        // Not forced: a forced rotation set the camera itself, in one tick (the video: 87-153
-        // degrees and 40 down at a time). The carrot of path smoothing only works on walking
-        // moves, so nothing turns this aim away mid air.
-        state.setTarget(new MovementState.MovementTarget(new baritone.api.utils.Rotation(lookYaw, 10f), false));
+        double distanceAlong = toX * ux + toZ * uz;
+        // Keep the same movement axes in the air so lateral correction does not turn forward
+        // thrust sideways close to the landing.
+        state.setTarget(new MovementState.MovementTarget(new baritone.api.utils.Rotation(wantYaw, 10f), false));
         if (airborne) {
             net.minecraft.world.phys.Vec3 v = ctx.player().getDeltaMovement();
-            boolean ahead = v.x * toX + v.z * toZ > 0;
-            float offAir = Math.abs(net.minecraft.util.Mth.wrapDegrees(lookYaw - moveYaw));
-            if (left < 0.35 || !ahead && left < 1.5 || offAir > 50f) {
-                state.setInput(Input.MOVE_FORWARD, false); // above / just past the landing: drop onto it
-                state.setInput(Input.SPRINT, false);
-            }
-            // Where does the momentum alone carry us until we are down at the landing height?
-            // With Jump Boost a short jump is still high above the landing when it gets there and
-            // flew on into the gap behind it (level 5: 6 blocks, Jump Boost IV, 1.5 blocks over).
-            double drift = coastDistance(v, pos.y - dest.y);
-            if (ahead && drift > left + 0.25) {
-                state.setInput(Input.MOVE_FORWARD, false);
-                state.setInput(Input.SPRINT, false);
-                if (drift > left + 0.6 && offAir < 50f) state.setInput(Input.MOVE_BACK, true); // brake
+            double alongSpeed = v.x * ux + v.z * uz;
+            double height = pos.y - MovementHelper.floorHeight(ctx, dest);
+            double gravity = ctx.player().getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.GRAVITY);
+            double coast = MovementHelper.airCoastFactor(v.y, gravity, height);
+            double forwardError = distanceAlong - alongSpeed * coast;
+            double leftError = toX * uz - toZ * ux - (v.x * uz - v.z * ux) * coast;
+            boolean aligned = off < 25f;
+            state.setInput(Input.MOVE_FORWARD, aligned && forwardError > 0.25);
+            state.setInput(Input.MOVE_BACK, aligned && forwardError < -0.25);
+            state.setInput(Input.MOVE_LEFT, aligned && leftError > 0.20);
+            state.setInput(Input.MOVE_RIGHT, aligned && leftError < -0.20);
+            state.setInput(Input.SPRINT, false);
+            if (Baritone.settings().sneakEdgeGuard.value && v.y < 0 && height < 1.2 && left < 1.6) {
+                state.setInput(Input.SNEAK, true);
             }
             return state;
         }
         // on the ground: jump at the edge of the take-off block (or once off it)
-        double jx = dest.x - src.x, jz = dest.z - src.z;
-        double len = Math.hypot(jx, jz);
-        double along = len == 0 ? 0 : ((pos.x - (src.x + 0.5)) * jx + (pos.z - (src.z + 0.5)) * jz) / len;
+        double along = (pos.x - (src.x + 0.5)) * ux + (pos.z - (src.z + 0.5)) * uz;
         if (off > 12f && ctx.playerFeet().equals(src)) {
             // first face the jump (the previous move may have come from another side)
             state.setInput(Input.MOVE_FORWARD, false);
@@ -362,6 +360,14 @@ public class MovementLongJump extends Movement {
             return state;
         }
         net.minecraft.world.phys.Vec3 v = ctx.player().getDeltaMovement();
+        double sideOffset = (src.x + 0.5 - pos.x) * uz - (src.z + 0.5 - pos.z) * ux;
+        double sideSpeed = v.x * uz - v.z * ux;
+        if (Math.abs(sideOffset) > 0.25 || Math.abs(sideSpeed) > 0.06) {
+            double projectedError = sideOffset - sideSpeed / (1.0 - 0.546);
+            return state.setInput(Input.SNEAK, true).setInput(Input.MOVE_FORWARD, false)
+                    .setInput(Input.SPRINT, false).setInput(Input.MOVE_LEFT, off < 17f && projectedError > 0.12)
+                    .setInput(Input.MOVE_RIGHT, off < 17f && projectedError < -0.12);
+        }
         double speed = Math.hypot(v.x, v.z);
         if (!runUp && ctx.playerFeet().equals(src)) {
             if (speed < 0.15) backing = true; // a standing start (moving back counts as fast: decide once)
@@ -385,12 +391,15 @@ public class MovementLongJump extends Movement {
             }
             runUp = true;
         }
-        double forward = len == 0 ? 0 : (v.x * jx + v.z * jz) / len;
+        double forward = v.x * ux + v.z * uz;
         // Jump at the last moment: when the next tick would carry the body off the take-off block
         // (centre more than 0.8 from the block centre on an axis). A fixed point 0.45 past the
         // centre gave away a third of a block of every jump - the failed level 6 jumps.
-        double nextX = pos.x + v.x - (src.x + 0.5), nextZ = pos.z + v.z - (src.z + 0.5);
-        double ux = len == 0 ? 0 : jx / len, uz = len == 0 ? 0 : jz / len;
+        // The next forward input accelerates before the move. Using only the old velocity
+        // would sometimes step off the launch block before the jump could be pressed.
+        double acceleration = ctx.player().getSpeed() * 0.98;
+        double nextX = pos.x + v.x + ux * acceleration - (src.x + 0.5);
+        double nextZ = pos.z + v.z + uz * acceleration - (src.z + 0.5);
         // only the FRONT edge (in the jump direction) counts: after the run-up the back edge is
         // close too, and jumping there (level 6, diagonal jump) flew off sideways, 2 blocks off
         boolean leaving = Math.abs(nextX) > 0.75 && nextX * ux > 0 && Math.abs(ux) > 0.2

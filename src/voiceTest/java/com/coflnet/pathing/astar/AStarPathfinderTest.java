@@ -16,7 +16,9 @@ public final class AStarPathfinderTest {
         wallDetour();
         slab();
         warp();
-        System.out.println("PASS: A* flat, wall detour, half slabs, warp edges");
+        corridor();
+        gap();
+        System.out.println("PASS: A* flat, wall detour, half slabs, warp edges, corridor widths and boosted gap");
     }
 
     private static void flat() {
@@ -68,7 +70,8 @@ public final class AStarPathfinderTest {
         AStarPathfinder.WarpProvider warps = (w, from, goal) -> {
             if (from.x() == 0 && from.z() == 0) {
                 return List.of(new AStarPathfinder.Edge(new AStarPathfinder.Node(10, 128, 0),
-                        AStarPathfinder.Kind.TELEPORT, 25));
+                        AStarPathfinder.Kind.TELEPORT, 25,
+                        new AStarPathfinder.WarpAction(AStarPathfinder.Kind.TELEPORT, 10, 64, 0, 1, 0, 0)));
             }
             return List.of();
         };
@@ -77,6 +80,39 @@ public final class AStarPathfinderTest {
         check(path.found(), "warp path found");
         check(path.kinds().contains(AStarPathfinder.Kind.TELEPORT), "teleport edge used");
         check(path.cost() < 60, "teleport is cheaper than ten blocks of walking: " + path.cost());
+        check(path.warps().stream().anyMatch(java.util.Objects::nonNull), "the chosen warp retains its action");
+    }
+
+    private static void corridor() {
+        TestWorld world = new TestWorld();
+        for (int x = 4; x <= 9; x++) {
+            for (int z = -3; z <= 3; z++) {
+                if (z != 0) world.floor.put(key(x, z), Double.NEGATIVE_INFINITY);
+            }
+        }
+        world.wall.put(key(1, 64, 1), true);
+        var path = new AStarPathfinder.Path(List.of(new AStarPathfinder.Node(0, 128, 0),
+                new AStarPathfinder.Node(8, 128, 0)), List.of(AStarPathfinder.Kind.WALK), 40, 0);
+        var section = new PathCorridor(world, path).get(0);
+        check(section.slice(1).left() > section.slice(1).right(), "measure left and right separately");
+        check(section.slice(2).allows(0.4, 0.4), "the wide part allows a lateral deviation");
+        check(!section.wideAhead(section.point(2.75), 2, 0.4), "see the narrowing while still on wide floor");
+        check(section.slice(6).left() < 0.35 && section.slice(6).right() < 0.35,
+                "body width reduces the usable corridor on a single block");
+    }
+
+    private static void gap() {
+        TestWorld world = new TestWorld();
+        for (int x = 1; x < 5; x++) {
+            for (int z = -62; z <= 62; z++) world.floor.put(key(x, z), Double.NEGATIVE_INFINITY);
+        }
+        var search = new AStarPathfinder(world, AStarPathfinder.Settings.walking(4), AStarPathfinder.WarpProvider.NONE, 5);
+        var path = search.find(0.5, 64, 0.5, node -> node.x() == 5 && node.z() == 0);
+        check(path.found() && path.kinds().equals(List.of(AStarPathfinder.Kind.JUMP)), "a boosted route can cross a longer gap");
+        var section = new PathCorridor(world, path).get(0);
+        check(section.takeoff().x > section.from().x && section.takeoff().x < 1,
+                "the planned takeoff stays on the source edge");
+        check(section.to().x == 5.5, "the landing remains a separate waypoint");
     }
 
     private static final class TestWorld implements AStarPathfinder.World {

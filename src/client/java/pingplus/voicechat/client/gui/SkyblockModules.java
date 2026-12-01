@@ -203,7 +203,7 @@ final class SkyblockModules {
     static final List<Module> MODULES = List.of(
             experimentTable(), visuals(), itemValue(), panelStyle(),
             combat(),
-            auctionFlipper(), autoBid(), bazaarFlipper(), lowballing(), investments(), bazaarFlips(), fireSale(),
+            auctionFlipper(), autoBid(), npcFlipper(), bazaarFlipper(), lowballing(), investments(), bazaarFlips(), fireSale(),
             commissionBot(), commissions(), oreHelper(), dwarvenAlerts(), dwarvenOverview(),
             pathfinder(), failsafe(), slayer(), interactionLogger());
 
@@ -494,6 +494,20 @@ final class SkyblockModules {
                             null, () -> c.dontOutbidPlayers == null ? List.of() : List.copyOf(c.dontOutbidPlayers),
                             c::addDontOutbid, c::removeDontOutbid, c::save, "Player name");
         });
+    }
+
+    private static Module npcFlipper() {
+        return new Module("npc_flipper", "NPC Flipping",
+                "Fills Hard Stone buy orders and sells the compacted material to the NPC.",
+                Section.TRADING, com.coflnet.ahflipper.NpcFlipper::icon,
+                com.coflnet.ahflipper.NpcFlipper::isEnabled, com.coflnet.ahflipper.NpcFlipper::toggle,
+                SkyblockModules::npcFlipperSettings);
+    }
+
+    private static void npcFlipperSettings(Builder builder) {
+        builder.info("Status", "Current action.", com.coflnet.ahflipper.NpcFlipper::status, () -> 0xFFD0D0D0)
+                .info("NPC sales today", "Confirmed NPC sales. Resets at 02:00 Europe/Berlin.",
+                        com.coflnet.ahflipper.NpcFlipper::dailyUsage, () -> 0xFFD0D0D0);
     }
 
     private static Module bazaarFlipper() {
@@ -893,6 +907,10 @@ final class SkyblockModules {
                 .group("Movement")
                 .info("Stats", "Walking stats of this session.",
                         () -> com.coflnet.pathing.PathfinderTuning.stats().summary(), () -> 0xFFA4F0C1)
+                .toggle("Server rotation view", "Show the last sent yaw and pitch during pathing without camera smoothing.",
+                        com.coflnet.pathing.PathVisuals.serverViewEnabled(), com.coflnet.pathing.PathVisuals.toggleServerView())
+                .toggle("Movement diagnostics", "Show server corrections, path changes and client frame times during pathing.",
+                        com.coflnet.pathing.PathVisuals.diagnosticsEnabled(), com.coflnet.pathing.PathVisuals.toggleDiagnostics())
                 .toggle("Allow jumps", "May jump up blocks. Off: only walks and takes stairs.",
                         () -> pf.allowJumps, () -> { pf.allowJumps = !pf.allowJumps; pf.save(); })
                 .toggle("Allow parkour", "May jump over gaps.",
@@ -920,7 +938,10 @@ final class SkyblockModules {
                 .slider("Wall distance", "How strongly it keeps away from walls.", 0, 5, .25, "",
                         () -> pf.wallSafetyCost, v -> { pf.wallSafetyCost = v; pf.save(); })
                 .group("Tuning")
-                .slider("Max turn", "Fastest camera turn per tick while walking (never instant).", 10, 60, 5, "°/t",
+                .slider("Path turn speed", "How fast the view (= walking direction) turns while walking. Low = slow and calm, high = almost instant.", 60, 1200, 20, "°/s",
+                        () -> pf.pathTurnDegPerSec, v -> { pf.pathTurnDegPerSec = v; pf.save(); })
+                .slider("Max turn", "Maximum Baritone yaw change per tick. At 90 degrees, stationary turns can use the full step.",
+                        10, baritone.api.Settings.MAX_WALK_TURN_PER_TICK, 5, "°/t",
                         () -> pf.maxTurnPerTick, v -> { pf.maxTurnPerTick = v; pf.save(); })
                 .slider("Jump penalty", "Higher = prefers walking around over jumping.", 0, 10, .5, "",
                         () -> pf.jumpPenalty, v -> { pf.jumpPenalty = v; pf.save(); })

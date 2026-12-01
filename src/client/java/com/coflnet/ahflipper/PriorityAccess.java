@@ -5,7 +5,6 @@ import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -32,9 +31,8 @@ public final class PriorityAccess {
             "CWEuBQYxBRE6QjNAX11XWjZWLw5DcV9FFQcaRkJcR0VdfiwEEw4NGhELBg1mVV5THFYyHRcx";
     private static final long REFRESH_MS = 6L * 60L * 60_000L;
     private static final AtomicBoolean STARTED = new AtomicBoolean();
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(8))
-            .build();
+    private static final com.coflnet.utils.SafeHttpClient CLIENT =
+            new com.coflnet.utils.SafeHttpClient("PriorityAccess", Duration.ofSeconds(8));
 
     private static volatile List<String> names = decode(FALLBACK);
     private static volatile boolean remoteLoaded;

@@ -78,6 +78,19 @@ public class MovementDescend extends Movement {
     }
 
     public static void cost(CalculationContext context, int x, int y, int z, int destX, int destZ, MutableMoveResult res) {
+        // Traverse can open gates. Descend has no interaction step before walking off the edge.
+        if (closedGate(context.get(x, y, z)) || closedGate(context.get(destX, y, destZ))
+                || closedGate(context.get(destX, y - 1, destZ))) return;
+        costAfterGateCheck(context, x, y, z, destX, destZ, res);
+    }
+
+    private static boolean closedGate(BlockState state) {
+        return state.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock
+                && !state.getValue(net.minecraft.world.level.block.FenceGateBlock.OPEN);
+    }
+
+    private static void costAfterGateCheck(CalculationContext context, int x, int y, int z,
+                                           int destX, int destZ, MutableMoveResult res) {
         double totalCost = 0;
         BlockState destDown = context.get(destX, y - 1, destZ);
         totalCost += MovementHelper.getMiningDurationTicks(context, destX, y - 1, destZ, destDown, false);
@@ -239,20 +252,33 @@ public class MovementDescend extends Movement {
             boolean over = Math.abs(flatX) < 0.5 && Math.abs(flatZ) < 0.5;
             if (over && ctx.player().onGround()
                     && Math.abs(ctx.player().position().y - MovementHelper.floorHeight(ctx, dest)) < 0.6) {
-                return state.setStatus(MovementStatus.SUCCESS);
+                return finishLanding(state);
             }
-            MovementHelper.moveTowards(ctx, state, dest);
-            state.setInput(Input.SPRINT, true);
-            return state;
+            if (!needsControlledDrop()) {
+                MovementHelper.moveTowards(ctx, state, dest);
+                return state.setInput(Input.SPRINT, true);
+            }
         }
         BlockPos playerFeet = ctx.playerFeet();
         BlockPos fakeDest = new BlockPos(dest.getX() * 2 - src.getX(), dest.getY(), dest.getZ() * 2 - src.getZ());
-        if ((playerFeet.equals(dest) || playerFeet.equals(fakeDest)) && (MovementHelper.isLiquid(ctx, dest) || ctx.player().position().y - dest.getY() < 0.5)) { // lilypads
-            // Wait until we're actually on the ground before saying we're done because sometimes we continue to fall if the next action starts immediately
-            return state.setStatus(MovementStatus.SUCCESS);
+        if ((playerFeet.equals(dest) || playerFeet.equals(fakeDest)) && (MovementHelper.isLiquid(ctx, dest)
+                || ctx.player().onGround() && ctx.player().position().y - dest.getY() < 0.5)) { // lilypads
+            return MovementHelper.isLiquid(ctx, dest) ? state.setStatus(MovementStatus.SUCCESS) : finishLanding(state);
             /* else {
                 // System.out.println(player().position().y + " " + playerFeet.getY() + " " + (player().position().y - playerFeet.getY()));
             }*/
+        }
+        if (needsControlledDrop()) {
+            // Even a supported staircase can outrun gravity at high speed. Aim for the actual landing.
+            if (ctx.player().onGround()) {
+                MovementHelper.moveTowards(ctx, state, dest);
+                if (ctx.player().getDeltaMovement().horizontalDistanceSqr() > 0.12 * 0.12) {
+                    state.setInput(Input.MOVE_FORWARD, false).setInput(Input.SNEAK, true);
+                }
+            } else {
+                MovementHelper.steerWhileLanding(ctx, state, src, dest);
+            }
+            return state.setInput(Input.SPRINT, false);
         }
         if (safeMode()) {
             double destX = (src.getX() + 0.5) * 0.17 + (dest.getX() + 0.5) * 0.83;
@@ -282,6 +308,25 @@ public class MovementDescend extends Movement {
             }
         }
         return state;
+    }
+
+    private MovementState finishLanding(MovementState state) {
+        if (!turnsAtDestination() || !needsControlledDrop()) return state.setStatus(MovementStatus.SUCCESS);
+        var player = ctx.player();
+        double dx = player.getX() - dest.getX() - 0.5;
+        double dz = player.getZ() - dest.getZ() - 0.5;
+        boolean centered = dx * dx + dz * dz < 0.30 * 0.30;
+        boolean settled = player.getDeltaMovement().horizontalDistanceSqr() < 0.06 * 0.06;
+        if (centered && settled) return state.setStatus(MovementStatus.SUCCESS);
+        // Keep support through the handoff to a turn. Coast to a stop before correcting sideways.
+        if (settled) MovementHelper.moveTowardsExact(ctx, state, dest);
+        return state.setInput(Input.SNEAK, true).setInput(Input.SPRINT, false);
+    }
+
+    public boolean needsControlledDrop() {
+        double travel = ctx.player().getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED)
+                / (1.0 - 0.546);
+        return !MovementHelper.isLiquid(ctx, dest) && (!MovementHelper.isRamp(ctx, src, dest) || travel > 0.6);
     }
 
     public boolean safeMode() {

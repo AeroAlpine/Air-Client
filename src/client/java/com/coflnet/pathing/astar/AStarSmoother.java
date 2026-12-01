@@ -35,7 +35,7 @@ public final class AStarSmoother {
                     && path.kinds().get(end + 1) == AStarPathfinder.Kind.WALK) {
                 end++;
             }
-            int pick = end;
+            int pick = i;
             for (int j = end; j > i; j--) {
                 if (lineWalkable(world, in.get(i), in.get(j + 1))) {
                     pick = j;
@@ -63,8 +63,7 @@ public final class AStarSmoother {
             double t = (double) s / steps;
             double x = ax + dx * t, z = az + dz * t;
             double wanted = ay + (by - ay) * t;
-            List<Double> surfaces = world.surfaces((int) Math.floor(x), (int) Math.floor(z),
-                    wanted - 0.75, wanted + 0.75);
+            List<Double> surfaces = world.surfacesAt(x, z, wanted - 0.75, wanted + 0.75);
             double floor = Double.NaN;
             double best = Double.MAX_VALUE;
             for (double top : surfaces) {

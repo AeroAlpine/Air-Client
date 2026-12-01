@@ -159,7 +159,8 @@ public final class AotvAssist {
     }
 
     public static boolean etherwarpAllowed() {
-        return etherwarpAllowed && com.coflnet.pathing.sim.SimClock.millis() >= etherwarpPausedUntil;
+        var player = Minecraft.getInstance().player;
+        return (player == null || !player.isInLava()) && etherwarpAllowed && com.coflnet.pathing.sim.SimClock.millis() >= etherwarpPausedUntil;
     }
 
     /**
@@ -214,16 +215,25 @@ public final class AotvAssist {
             return false;
         }
         boolean ether = hops.get(0).kind() == WarpPlanner.Kind.ETHERWARP;
-        if (hotbarSlot(player, ether) < 0) {
+        if ((ether && player.isInLava()) || hotbarSlot(player, ether) < 0) {
             return false;
         }
         cooldownUntil = 0;
         keepSlot = keepItem;
         start(client, player, new WarpPlanner.Route(List.copyOf(hops), 0, 0));
+        external = true;
         return true;
     }
 
     private static boolean forcedNoPath;
+    /** PREPARE: the warp item was already in the hand. */
+    private static boolean slotWasReady;
+    /**
+     * The route came from another bot (Baritone's warp move, the miner): after it no teleports of
+     * our own. Chaining our own plan after Baritone's teleport took the bot off Baritone's path,
+     * which then planned again - the stop after every teleport.
+     */
+    private static boolean external;
     private static volatile long lastWarpAt;
 
     /** When our last AOTV / etherwarp went off (the fail-safe knows the teleport is ours). */
@@ -232,6 +242,14 @@ public final class AotvAssist {
     }
     /** Leave the warp item selected when the current route ends (set per route). */
     private static boolean keepSlot;
+    /**
+     * After a teleport the old item comes back only after a short quiet moment: Baritone's warp
+     * chains swapped AOTV -> sword -> AOTV between every two teleports (slot flicker, 2 extra
+     * ticks per teleport).
+     */
+    private static int restoreSlot = -1;
+    private static int restoreFromSlot = -1;
+    private static long restoreAt;
 
     /**
      * Another bot found no walking way to {@code goal}: plan a teleport / etherwarp route there
@@ -286,12 +304,21 @@ public final class AotvAssist {
 
     /** True when the hotbar holds an item that can etherwarp. */
     public static boolean canEtherwarp(LocalPlayer player) {
-        return hotbarSlot(player, true) >= 0;
+        return !player.isInLava() && hotbarSlot(player, true) >= 0;
     }
 
     /** True while aiming/warping: other camera control must stay out. */
     public static boolean isBusy() {
         return step != Step.IDLE;
+    }
+
+    static boolean isExpectedArrival(LocalPlayer player) {
+        WarpPlanner.Hop current = hop();
+        return step == Step.WAIT && current != null && player.position().closerThan(current.landing(), 2.0);
+    }
+
+    static void cancelUnexpectedArrival(Minecraft client, LocalPlayer player, IBaritone baritone) {
+        if (isBusy()) finish(client, player, baritone, false);
     }
 
     public static int warps() {
@@ -335,6 +362,13 @@ public final class AotvAssist {
             runStep(client, player, baritone);
             return;
         }
+        if (restoreSlot >= 0 && com.coflnet.pathing.sim.SimClock.millis() >= restoreAt) {
+            // no further teleport came: back to the item from before (only if nobody changed it)
+            if (player.getInventory().getSelectedSlot() == restoreFromSlot) {
+                player.getInventory().setSelectedSlot(restoreSlot);
+            }
+            restoreSlot = -1;
+        }
         Goal goal = baritone.getPathingBehavior().getGoal();
         boolean botWalking = goal != null && baritone.getPathingControlManager().mostRecentInControl()
                 .filter(process -> process != PAUSE && process != baritone.getFollowProcess()
@@ -377,6 +411,7 @@ public final class AotvAssist {
         long planAt = com.coflnet.pathing.sim.SimClock.nanos();
         Optional<WarpPlanner.Route> found = plan(client, player, baritone, goal, mode, false, withEther);
         lastPlanMs = (com.coflnet.pathing.sim.SimClock.nanos() - planAt) / 1_000_000.0;
+        PathVisuals.onWarpSearch(lastPlanMs);
         planMsAverage = planMsAverage <= 0 ? lastPlanMs : planMsAverage * 0.9 + lastPlanMs * 0.1;
         if (lastPlanMs >= 20.0) {
             // 20-78 ms on the render thread = 1-5 missing frames: the camera "lag". Pause the
@@ -581,6 +616,7 @@ public final class AotvAssist {
     // ================================================================ execution
 
     private static void start(Minecraft client, LocalPlayer player, WarpPlanner.Route r) {
+        external = false;
         plannedInAir = !player.onGround();
         fireRetries = 0;
         useAttempts = 0;
@@ -588,8 +624,11 @@ public final class AotvAssist {
         route = r.hops();
         hopIndex = 0;
         if (previousSlot < 0) {
-            previousSlot = player.getInventory().getSelectedSlot();
+            // a teleport right after the last one: the item from before the chain comes back later
+            previousSlot = restoreSlot >= 0 && restoreFromSlot == player.getInventory().getSelectedSlot()
+                    ? restoreSlot : player.getInventory().getSelectedSlot();
         }
+        restoreSlot = -1;
         next(Step.PREPARE);
     }
 
@@ -598,6 +637,32 @@ public final class AotvAssist {
     }
 
     private static void runStep(Minecraft client, LocalPlayer player, IBaritone baritone) {
+        var current = hop();
+        if (step != Step.WAIT && current != null && current.kind() == WarpPlanner.Kind.ETHERWARP && player.isInLava()) {
+            cancelQuietly(client, player, baritone);
+            return;
+        }
+        if (current != null && current.kind() == WarpPlanner.Kind.TELEPORT && current.dir() != null
+                && (step == Step.PREPARE && stepTicks == 1 || step == Step.USE && fireRetries < 2
+                && !stillLands(client, baritone, player, current))) {
+            var adjusted = WarpPlanner.fitTeleport(client.level, player.getEyePosition(), current.landing(),
+                    current.dir(), teleportReach(player));
+            if (adjusted != null && adjusted.dir().distanceToSqr(current.dir()) > 0.00001) {
+                var hops = new java.util.ArrayList<>(route);
+                hops.set(hopIndex, new WarpPlanner.Hop(current.kind(), adjusted.aim(), current.landing(),
+                        current.jumpFirst(), adjusted.dir()));
+                route = List.copyOf(hops);
+                if (step == Step.USE) {
+                    fireRetries++;
+                    next(Step.AIM);
+                    return;
+                }
+            }
+        }
+        advanceWarp(client, player, baritone);
+    }
+
+    private static void advanceWarp(Minecraft client, LocalPlayer player, IBaritone baritone) {
         WarpPlanner.Hop hop = hop();
         if (hop == null) {
             finish(client, player, baritone, true);
@@ -611,7 +676,7 @@ public final class AotvAssist {
             // braked every jump mid-air ("something holds him back"). Not for etherwarp:
             // sneaking, and the target block is fixed anyway.
             // in the air only: on the ground walking on while turning just moved us off the plan
-            holdForward(client, !ether && !player.onGround());
+            holdForward(client, !ether && (!player.onGround() || walkOn(player, baritone, hop)));
         }
         switch (step) {
             case PREPARE -> {
@@ -622,14 +687,17 @@ public final class AotvAssist {
                         finish(client, player, baritone, false);
                         return;
                     }
+                    slotWasReady = player.getInventory().getSelectedSlot() == slot;
                     player.getInventory().setSelectedSlot(slot);
                     setSneak(client, ether);
+                    if (!ether && SneakControl.isDown()) SneakControl.releaseNow();
                 }
                 // the server needs a moment to see the new slot and the sneaking
                 // etherwarp: the server needs the sneaking for sure before the warp.
                 // A teleport also gets 2 ticks: one tick was sometimes too fast and the
                 // first right-click was lost (the slot packet had not arrived yet).
-                if (stepTicks >= (ether ? 4 : 2)) {
+                // AOTV already in the hand: aim at once (the slot packet is not needed)
+                if (stepTicks >= (ether ? 4 : slotWasReady ? 1 : 2)) {
                     next(hop.jumpFirst() && player.onGround() ? Step.JUMP : Step.AIM);
                 }
             }
@@ -656,10 +724,16 @@ public final class AotvAssist {
                 float error = Math.max(aimError(player, hop), serverAimError(baritone, player, hop));
                 boolean inAir = !player.onGround();
                 // etherwarp has to hit one block exactly: steadier and more precise
-                float tolerance = ether ? 0.2f : inAir ? 3.0f : 1.5f;
-                int steady = ether ? 4 : inAir ? 1 : 2;
+                float tolerance = ether ? 0.2f : inAir ? 3.0f : 2.0f;
+                int steady = ether ? 5 : 1;
                 alignedTicks = error < tolerance ? alignedTicks + 1 : 0;
                 boolean ready = alignedTicks >= steady;
+                if (ether) {
+                    // an etherwarp only standing still on the ground: sliding even a little moved the
+                    // sneaking eye off the line to the block (the warp went past it)
+                    double slide = Math.hypot(player.getDeltaMovement().x, player.getDeltaMovement().z);
+                    ready &= (player.onGround() && slide < 0.01) || stepTicks >= 24;
+                }
                 if (hop.jumpFirst()) {
                     // teleport from the top of the jump; with strong Jump Boost already at
                     // 3.5 blocks (the planner assumes at most 4)
@@ -701,6 +775,8 @@ public final class AotvAssist {
                     return;
                 }
                 fireRetries = 0;
+                // let go at the click: the momentum dies down in the ticks until the server moves
+                // us, so we land without sliding on past the landing (fell off after teleports)
                 holdForward(client, false);
                 // Make sure the AOTV is still in the selected hand; a server slot change may
                 // have swapped it between PREPARE and here.
@@ -735,18 +811,22 @@ public final class AotvAssist {
             }
             case WAIT -> {
                 double moved = startPos == null ? 0 : player.position().distanceTo(startPos);
-                boolean arrived = player.position().distanceTo(hop.landing()) < 2.5;
+                boolean arrived = isExpectedArrival(player);
                 // The click packet sometimes gets lost (lag / anticheat). One clean retry with
                 // the same aim instead of abandoning the warp.
-                if (moved <= 0.05 && stepTicks >= 8 && useAttempts < 2) {
+                // an etherwarp often comes back a few ticks later than a teleport: wait for it
+                // (the camera stays) instead of turning to the path and back again
+                int retryAfter = ether ? 16 : 8;
+                int giveUpAfter = ether ? 30 : 12;
+                if (moved <= 0.05 && stepTicks >= retryAfter && useAttempts < 2) {
                     System.out.println("[Pathfinder] right-click did not register - retrying ("
                             + useAttempts + "/2)");
                     next(Step.AIM);
                     return;
                 }
-                if (moved > 2.0 && (arrived || stepTicks >= 3) || stepTicks >= 12) {
-                    boolean success = moved > 2.0;
-                    if (!success) {
+                boolean reachedLanding = arrived && moved > 2.0 && RepathGate.playerSettled(player);
+                if (reachedLanding || stepTicks >= giveUpAfter || !arrived && moved > 2.0 && stepTicks >= 3) {
+                    if (!reachedLanding) {
                         finish(client, player, baritone, false);
                         return;
                     }
@@ -770,7 +850,7 @@ public final class AotvAssist {
      * teleports in a row, no walking in between); otherwise Baritone takes over again.
      */
     private static void afterRoute(Minecraft client, LocalPlayer player, IBaritone baritone, WarpPlanner.Hop last) {
-        if (last.kind() == WarpPlanner.Kind.TELEPORT && chain < 6) {
+        if (!external && last.kind() == WarpPlanner.Kind.TELEPORT && chain < 6) {
             Goal goal = baritone.getPathingBehavior().getGoal();
             Mode mode = forceBoth ? Mode.BOTH : mode();
             if (goal != null && !suppressed && teleportOn(mode) && !goal.isInGoal(player.blockPosition())) {
@@ -820,15 +900,28 @@ public final class AotvAssist {
         // the reach of the item in the hand - the same the warp was planned with (the stored
         // default of 12 threw away every teleport planned with another reach)
         int reach = client.player == null ? teleportReach : teleportReach(client.player);
-        Vec3 landed = WarpPlanner.simulateTeleport(client.level, eye, dir, reach > 0 ? reach : teleportReach);
-        if (landed == null) {
-            return false; // "There are blocks in the way!"
+        Vec3 floor = WarpPlanner.teleportFloor(client.level, eye, dir, reach > 0 ? reach : teleportReach);
+        return floor != null && floor.closerThan(hop.landing(), 1.95) && Math.abs(floor.y - hop.landing().y) <= 1.0;
+    }
+
+    /**
+     * Keep W down during a teleport on the ground: only when the camera already looks roughly the
+     * way of the warp (then W walks the way we teleport) and the warp is not steep up or down.
+     * Standing still for the aim and the landing made the bot stop at every teleport.
+     */
+    private static boolean walkOn(LocalPlayer player, IBaritone baritone, WarpPlanner.Hop hop) {
+        if (hop == null || hop.kind() != WarpPlanner.Kind.TELEPORT) {
+            return false;
         }
-        double flat = Math.hypot(landed.x - hop.landing().x, landed.z - hop.landing().z);
-        return flat <= 3.0 && landed.y >= hop.landing().y - 0.5;
+        float[] wanted = aimRotation(player, hop);
+        if (Math.abs(wanted[1]) > 45f) {
+            return false;
+        }
+        return Math.abs(net.minecraft.util.Mth.wrapDegrees(player.getYRot() - wanted[0])) < 25f;
     }
 
     private static void holdForward(Minecraft client, boolean down) {
+        if (client.player != null && (client.player.isInLava() || external)) down = false;
         if (down) {
             client.options.keyUp.setDown(true);
             forwardOwned = true;
@@ -923,8 +1016,16 @@ public final class AotvAssist {
         float[] wanted = aimRotation(player, hop);
         // a calm, eased turn to the warp direction (never a snap)
         float speed = turnSpeed(hop.kind());
-        float yaw = pingplus.voicechat.client.AimSmoothing.step(player.getYRot(), wanted[0], speed, dt, 10.0);
-        float pitch = pingplus.voicechat.client.AimSmoothing.step(player.getXRot(), wanted[1], speed * 0.8f, dt, 10.0);
+        boolean ether = hop.kind() == WarpPlanner.Kind.ETHERWARP;
+        // teleport: a quick, still smooth turn; etherwarp: calm and exact
+        double ease = ether ? 9.0 : 18.0;
+        float yaw = pingplus.voicechat.client.AimSmoothing.step(player.getYRot(), wanted[0], speed, dt, ease);
+        float pitch = pingplus.voicechat.client.AimSmoothing.step(player.getXRot(), wanted[1], speed * 0.8f, dt, ease);
+        if (!ether) {
+            // the last degree at once (invisible): the easing made the end of every turn crawl
+            if (Math.abs(net.minecraft.util.Mth.wrapDegrees(wanted[0] - yaw)) < 0.7f) yaw = wanted[0];
+            if (Math.abs(wanted[1] - pitch) < 0.7f) pitch = wanted[1];
+        }
         // never move the view more than 15 deg in one rendered frame (no visible snap at low FPS)
         float dy = net.minecraft.util.Mth.wrapDegrees(yaw - player.getYRot());
         float dp = pitch - player.getXRot();
@@ -942,6 +1043,20 @@ public final class AotvAssist {
     }
 
     private static void finish(Minecraft client, LocalPlayer player, IBaritone baritone, boolean success) {
+        boolean teleport = success && !route.isEmpty()
+                && route.get(route.size() - 1).kind() == WarpPlanner.Kind.TELEPORT;
+        if (success && !keepSlot && player != null) {
+            int selected = player.getInventory().getSelectedSlot();
+            if (selected == slot) {
+                int wanted = com.coflnet.mining.bot.CommissionBot.toolAfterWarp(player, previousSlot);
+                if (wanted >= 0 && wanted != selected) {
+                    restoreSlot = wanted;
+                    restoreFromSlot = selected;
+                    restoreAt = com.coflnet.pathing.sim.SimClock.millis() + 150L;
+                }
+            }
+            keepSlot = true; // A manual switch made during the warp takes priority.
+        }
         restore(client, player);
         step = Step.IDLE;
         route = List.of();
@@ -949,7 +1064,7 @@ public final class AotvAssist {
         chain = 0;
         long now = com.coflnet.pathing.sim.SimClock.millis();
         if (success) {
-            cooldownUntil = now + 800L;
+            cooldownUntil = now + (teleport ? 350L : 800L);
         } else {
             // no teleport: no mana, wrong item, blocked - do not spam it
             cooldownUntil = now + 6_000L;
@@ -968,13 +1083,12 @@ public final class AotvAssist {
 
     private static void setSneak(Minecraft client, boolean sneak) {
         if (sneak && !sneakOwned) {
-            client.options.keyShift.setDown(true);
+            SneakControl.hold("aotv");
             sneakOwned = true;
         } else if (!sneak && sneakOwned) {
-            // a plain teleport while sneaking would be an etherwarp
-            client.options.keyShift.setDown(false);
+            // after the etherwarp: let go gently (whoever sneaks next - the miner - takes it over)
+            SneakControl.release("aotv");
             sneakOwned = false;
-            KeyMapping.setAll();
         }
     }
 

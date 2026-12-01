@@ -2438,7 +2438,7 @@ public class AhFlipperMod {
     }
 
     public static boolean isBusy() {
-        return AutomationGate.isBusy();
+        return AutomationGate.isBusy() && !NpcFlipper.OWNER.equals(AutomationGate.owner());
     }
 
     /**

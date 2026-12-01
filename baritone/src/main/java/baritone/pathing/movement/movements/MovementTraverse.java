@@ -32,6 +32,7 @@ import baritone.pathing.movement.MovementState;
 import baritone.utils.BlockStateInterface;
 import com.google.common.collect.ImmutableSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -71,7 +72,18 @@ public class MovementTraverse extends Movement {
 
     @Override
     protected Set<BetterBlockPos> calculateValidPositions() {
-        return ImmutableSet.of(src, dest); // src.above means that we don't get caught in an infinite loop in water
+        ImmutableSet.Builder<BetterBlockPos> valid = ImmutableSet.builder();
+        valid.add(src, dest);
+        if (MovementHelper.isBottomSlab(BlockStateInterface.get(ctx, src.below()))) valid.add(src.below());
+        if (MovementHelper.isBottomSlab(BlockStateInterface.get(ctx, dest.below()))) valid.add(dest.below());
+        return valid.build();
+    }
+
+    /** The graph can represent a half-block descent as a same-height step. */
+    public boolean needsControlledDrop() {
+        return MovementHelper.isBottomSlab(BlockStateInterface.get(ctx, dest.below()))
+                && ctx.player().getAttributeValue(Attributes.MOVEMENT_SPEED) / (1.0 - 0.546) > 0.6
+                && MovementHelper.floorHeight(ctx, src) - MovementHelper.floorHeight(ctx, dest) >= 0.45;
     }
 
     public static double cost(CalculationContext context, int x, int y, int z, int destX, int destZ) {
@@ -247,6 +259,22 @@ public class MovementTraverse extends Movement {
 
         boolean isTheBridgeBlockThere = MovementHelper.canWalkOn(ctx, positionToPlace) || ladder || MovementHelper.canUseFrostWalker(ctx, positionToPlace);
         BlockPos feet = ctx.playerFeet();
+        if (isTheBridgeBlockThere && needsControlledDrop()) {
+            var player = ctx.player();
+            if (player.onGround()) {
+                if (feet.getX() == dest.x && feet.getZ() == dest.z
+                        && Math.abs(player.getY() - MovementHelper.floorHeight(ctx, dest)) < 0.1) {
+                    return state.setStatus(MovementStatus.SUCCESS);
+                }
+                MovementHelper.moveTowardsExact(ctx, state, dest);
+                if (player.getDeltaMovement().horizontalDistanceSqr() > 0.12 * 0.12) {
+                    state.setInput(Input.MOVE_FORWARD, false).setInput(Input.SNEAK, true);
+                }
+            } else {
+                MovementHelper.steerWhileLanding(ctx, state, src, dest);
+            }
+            return state.setInput(Input.SPRINT, false);
+        }
         if (feet.getY() != dest.getY() && !ladder) {
             logDebug("Wrong Y coordinate");
             if (feet.getY() < dest.getY()) {

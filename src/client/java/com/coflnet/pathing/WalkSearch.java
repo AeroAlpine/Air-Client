@@ -49,6 +49,7 @@ public final class WalkSearch {
 
     private final Blocks world;
     private final Goal goal;
+    private java.util.function.ToDoubleFunction<BlockPos> terrainCost;
     private final Settings settings;
     private final List<BlockPos> centers;
     /** Block lookups of this run: 1 = passable, 2 = solid, 0 = lava / outside the world. */
@@ -57,6 +58,11 @@ public final class WalkSearch {
 
     public WalkSearch(Level level, Goal goal, Settings settings) {
         this(pos -> read(level, pos), goal, settings);
+    }
+
+    WalkSearch(Level level, Goal goal, Settings settings, java.util.function.ToDoubleFunction<BlockPos> terrainCost) {
+        this(level, goal, settings);
+        this.terrainCost = terrainCost;
     }
 
     public WalkSearch(Blocks world, Goal goal, Settings settings) {
@@ -115,6 +121,7 @@ public final class WalkSearch {
                     if (Double.isNaN(cost)) {
                         continue;
                     }
+                    if (terrainCost != null) cost += terrainCost.applyAsDouble(b);
                     double g = node.g() + cost;
                     long key = b.asLong();
                     if (g < best.get(key)) {

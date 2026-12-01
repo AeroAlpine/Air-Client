@@ -88,6 +88,7 @@ public final class PathRecorder {
 
     /** Client thread, end of every client tick. */
     static void tick(Minecraft client, IBaritone baritone, long now) {
+        PathVisuals.tick(client, baritone);
         if (!PathfinderConfig.get().recordPaths || client.player == null || client.level == null) {
             end("aufgehört");
             return;
@@ -97,9 +98,10 @@ public final class PathRecorder {
             pathing = baritone != null && baritone.getPathingBehavior().isPathing();
         } catch (RuntimeException ignored) {
         }
-        if (pathing) {
+        boolean corridor = pingplus.voicechat.client.FollowFeature.corridorSteering();
+        if (pathing || corridor) {
             if (run == null) {
-                run = Run.start(client, baritone, now);
+                run = Run.start(client, corridor ? null : baritone, now);
                 if (run == null) {
                     return;
                 }
@@ -112,7 +114,7 @@ public final class PathRecorder {
             return;
         }
         try {
-            run.sample(client, pathing ? baritone : null, now);
+            run.sample(client, pathing && !corridor ? baritone : null, now);
         } catch (RuntimeException e) {
             System.out.println("[Pathfinder] Recorder-Fehler: " + e);
             end("Fehler");
@@ -135,10 +137,13 @@ public final class PathRecorder {
 
     /** Client thread, after the server moved the own player (setback or warp). */
     public static void onServerTeleport(Minecraft client, double fromX, double fromY, double fromZ) {
-        if (run == null || client.player == null) {
-            return;
+        PathVisuals.onPositionPacket(client, fromX, fromY, fromZ);
+        if (client.player == null) return;
+        if (run != null) run.teleport(client.player, fromX, fromY, fromZ);
+        if (client.player.distanceToSqr(fromX, fromY, fromZ) >= 0.25 * 0.25) {
+            pingplus.voicechat.client.FollowFeature.onPathPositionCorrection(client);
         }
-        run.teleport(client.player, fromX, fromY, fromZ);
+        BaritoneWalk.onPositionCorrection(client, new Vec3(fromX, fromY, fromZ));
     }
 
     private static void end(String reason) {
@@ -221,6 +226,13 @@ public final class PathRecorder {
         private void writeStart(Minecraft client, IBaritone baritone) {
             Settings s = BaritoneAPI.getSettings();
             PlayerMovementStats stats = PathfinderTuning.stats();
+            if (baritone == null) {
+                var p = client.player;
+                write(new Json("start").str("time", LocalDateTime.now().toString())
+                        .str("bot", bot).str("engine", "corridor").str("world", PathfinderSystem.worldKey(client))
+                        .pos("pos", p.getX(), p.getY(), p.getZ()).str("stats", PlayerMovementStats.read(p).summary()));
+                return;
+            }
             Goal goal = baritone.getPathingBehavior().getGoal();
             LocalPlayer p = client.player;
             Json j = new Json("start")
@@ -238,6 +250,7 @@ public final class PathRecorder {
                     .bool("smoothLook", s.smoothLook.value)
                     .bool("assumeStep", s.assumeStep.value)
                     .num("jumpHeight", s.jumpHeight.value)
+                    .num("maxYawPerTick", s.maxYawChangePerTick.value)
                     .num("movementTimeout", s.movementTimeoutTicks.value)
                     .str("stats", stats.summary());
             write(j);
@@ -295,13 +308,14 @@ public final class PathRecorder {
             lastServerYaw = serverYaw;
             Input keys = p.input == null ? Input.EMPTY : p.input.keyPresses;
             boolean ground = p.onGround();
-            String moveName = moveName(move);
+            boolean corridor = pingplus.voicechat.client.FollowFeature.corridorSteering();
+            String moveName = corridor ? pingplus.voicechat.client.FollowFeature.corridorStatus() : moveName(move);
 
             if (Math.abs(yawStep) > SNAP_DEGREES) {
                 event("SNAP", p.getX(), p.getY(), p.getZ(),
                         String.format(Locale.ROOT, "Server-Yaw springt %.0f Grad in einem Tick", yawStep));
             }
-            if (keys.forward() && ground && horizontal < STALL_SPEED && move != null) {
+            if (keys.forward() && ground && horizontal < STALL_SPEED && (move != null || corridor)) {
                 if (++stallTicks == STALL_TICKS) {
                     event("STALL", p.getX(), p.getY(), p.getZ(), "vorwärts gedrückt, steht aber"
                             + (p.horizontalCollision ? " (läuft gegen Block)" : ""));
@@ -388,7 +402,8 @@ public final class PathRecorder {
             double dy = p.getY() - fromY;
             double dz = p.getZ() - fromZ;
             double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist > TELEPORT_DISTANCE) {
+            if (dist <= 0.05) return; // a rotation update or a negligible position adjustment
+            if (dist > TELEPORT_DISTANCE || AotvAssist.isExpectedArrival(p)) {
                 event("TELEPORT", p.getX(), p.getY(), p.getZ(), "Warp/Teleport über " + fmt(dist) + " Blöcke");
                 return;
             }

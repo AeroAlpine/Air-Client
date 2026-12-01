@@ -48,6 +48,12 @@ public final class EntityObstacles {
     public static void setTarget(Entity target) {
         ignoredId = target == null ? Integer.MIN_VALUE : target.getId();
         currentTarget = target;
+        baritone.pathing.movement.RouteSafety.combatWorld = null;
+    }
+
+    public static void setCombatTarget(Entity target) {
+        setTarget(target);
+        if (target instanceof net.minecraft.world.entity.Mob) baritone.pathing.movement.RouteSafety.combatWorld = target.level();
     }
 
     private static volatile Entity currentTarget;

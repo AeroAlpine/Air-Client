@@ -151,18 +151,21 @@ public final class FollowFeature {
     private static int walkRadius = 2;
     private static boolean walkWarps;
     /** The one path engine for walking (plan once, follow the tightened line, warps included). */
-    private static final com.coflnet.pathing.BaritoneWalk WALK =
-            new com.coflnet.pathing.BaritoneWalk();
+    private static boolean commissionWalk;
+    private static com.coflnet.pathing.BaritoneWalk WALK =
+            new com.coflnet.pathing.BaritoneWalk(true); // Baritone turns the camera while walking
     /**
      * 0.3.9: walking for other bots (Commission Bot, miner) uses the 0.3.7 path engine again;
      * combat (chase, kill zone) keeps the new Baritone walk. The simulation tests the new one.
      */
     private static final com.coflnet.pathing.LegacyPathEngine LEGACY_WALK =
             new com.coflnet.pathing.LegacyPathEngine();
-    private static final boolean LEGACY = System.getenv("AIRCLIENT_ASTAR_TEST") == null;
+    private static final boolean LEGACY = false; // 0.4.1: mining walks with combat's pathfinder again
     /** Combat's own A* engine: to a far mob and to the kill zone (no warps). */
     private static final com.coflnet.pathing.BaritoneWalk CHASE =
             new com.coflnet.pathing.BaritoneWalk();
+    private static final com.coflnet.pathing.astar.AStarWalk CORRIDOR_WALK = new com.coflnet.pathing.astar.AStarWalk();
+    private static final com.coflnet.pathing.astar.AStarWalk CORRIDOR_CHASE = new com.coflnet.pathing.astar.AStarWalk();
     private static Entity chaseTarget;
     private static volatile com.coflnet.pathing.PathEngine.Result walkResult = com.coflnet.pathing.PathEngine.Result.IDLE;
 
@@ -173,11 +176,56 @@ public final class FollowFeature {
 
     /** Walks to {@code goal}; {@code warps} lets the plan use teleports and etherwarps. */
     public static void walkTo(net.minecraft.core.BlockPos goal, int radius, boolean warps) {
+        requestWalk(goal, radius, warps, false);
+    }
+
+    public static void walkCommissionTo(net.minecraft.core.BlockPos goal, int radius, boolean warps) {
+        if (goal != null) requestWalk(commissionStandBlock(Minecraft.getInstance().level, goal), radius, warps, true);
+    }
+
+    // Walk nodes use the air cell above the supporting slab or stair. Recorded feet may lie inside it.
+    private static net.minecraft.core.BlockPos commissionStandBlock(net.minecraft.world.level.Level level,
+                                                                   net.minecraft.core.BlockPos cell) {
+        if (level == null) return cell;
+        var state = level.getBlockState(cell);
+        if (state.getBlock() instanceof net.minecraft.world.level.block.SlabBlock
+                && state.getValue(net.minecraft.world.level.block.SlabBlock.TYPE) == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM
+                || state.getBlock() instanceof net.minecraft.world.level.block.StairBlock
+                && state.getValue(net.minecraft.world.level.block.StairBlock.HALF) == net.minecraft.world.level.block.state.properties.Half.BOTTOM) {
+            return cell.above();
+        }
+        return cell;
+    }
+
+    public static net.minecraft.core.BlockPos arrivalCell(LocalPlayer player, com.coflnet.pathing.BaritoneWalk walker) {
+        var feet = player.blockPosition();
+        return commissionWalk && WALK == walker ? commissionStandBlock(player.level(), feet) : feet;
+    }
+
+    private static void requestWalk(net.minecraft.core.BlockPos goal, int radius, boolean warps, boolean commission) {
+        if (goal == null) return;
+        if (commissionWalk != commission) {
+            stopWalking();
+            WALK = new com.coflnet.pathing.BaritoneWalk(!commission);
+            commissionWalk = commission;
+        }
+        setWalkGoal(goal, radius, warps);
+    }
+
+    private static void setWalkGoal(net.minecraft.core.BlockPos goal, int radius, boolean warps) {
         if (goal == null) return;
         int r = Math.max(0, radius);
         if (walkGoal == null || !walkGoal.equals(goal) || walkRadius != r || walkWarps != warps) {
-            walkResult = com.coflnet.pathing.PathEngine.Result.PLANNING;
-            if (!LEGACY) WALK.start(goal, r, warps);
+            if (!commissionWalk && corridorEnabled()) {
+                walkResult = com.coflnet.pathing.PathEngine.Result.PLANNING;
+            } else if (!LEGACY) {
+                if (walkGoal != null && walkWarps == warps && WALK.busy()) {
+                    WALK.retarget(goal, r, warps); // next point of a route: no stop, no new plan from scratch
+                } else {
+                    walkResult = com.coflnet.pathing.PathEngine.Result.PLANNING;
+                    WALK.start(goal, r, warps);
+                }
+            }
         }
         walkGoal = goal;
         walkRadius = r;
@@ -185,6 +233,7 @@ public final class FollowFeature {
     }
 
     public static void stopWalking() {
+        CORRIDOR_WALK.stop();
         WALK.stop();
         LEGACY_WALK.stop();
         if (walkGoal == null) {
@@ -213,12 +262,41 @@ public final class FollowFeature {
     }
 
     public static String walkStatus() {
+        if (!commissionWalk && corridorEnabled()) return CORRIDOR_WALK.status();
         return LEGACY ? LEGACY_WALK.status() : WALK.status();
+    }
+
+    private static boolean corridorEnabled() {
+        return com.coflnet.pathing.PathfinderConfig.get().corridorPathing;
+    }
+
+    public static boolean corridorSteering() {
+        return CORRIDOR_WALK.busy() || CORRIDOR_CHASE.busy();
+    }
+
+    public static String corridorStatus() {
+        return CORRIDOR_CHASE.busy() ? CORRIDOR_CHASE.status() : CORRIDOR_WALK.status();
+    }
+
+    public static void onPathPositionCorrection(Minecraft client) {
+        CORRIDOR_WALK.onPositionCorrection(client);
+        CORRIDOR_CHASE.onPositionCorrection(client);
     }
 
     private static void walkTick(Minecraft client, LocalPlayer player) {
         net.minecraft.core.BlockPos goal = walkGoal;
         if (goal == null) return;
+        if (!commissionWalk && corridorEnabled()) {
+            if (WALK.busy()) WALK.stop();
+            if (CORRIDOR_CHASE.busy()) CORRIDOR_CHASE.stop();
+            CORRIDOR_WALK.goTo(goal, walkRadius, walkWarps);
+            walkResult = CORRIDOR_WALK.tick(client);
+            hasLook = false;
+            idleLooking = false;
+            KillAuraFeature.setForcedTarget(null);
+            return;
+        }
+        CORRIDOR_WALK.stop();
         if (LEGACY) {
             // 0.3.7: Baritone only plans, the old engine walks the path itself
             IBaritone baritone = primary();
@@ -234,7 +312,7 @@ public final class FollowFeature {
             legacyLook(player);
             return;
         }
-        if (!WALK.same(goal, walkRadius, walkWarps)) WALK.start(goal, walkRadius, walkWarps);
+        if (!WALK.same(goal, walkRadius, walkWarps)) WALK.retarget(goal, walkRadius, walkWarps);
         walkResult = WALK.tick(client);
         active = true;
         idleLooking = false;
@@ -271,20 +349,6 @@ public final class FollowFeature {
 
     /** Camera for the Baritone walker; movement input is not touched here. */
     private static boolean engineLook(LocalPlayer player, com.coflnet.pathing.BaritoneWalk engine) {
-        net.minecraft.world.phys.Vec3 look = engine.lookPoint();
-        if (look == null) {
-            hasLook = false; // during a warp the AOTV aim owns the camera
-            smoothLook = null;
-            return false;
-        }
-        smoothLook = look;
-        setLook(player, look);
-        walkingLook = true;
-        return true;
-    }
-
-    /** Camera for the new A* walker; movement input is not touched here. */
-    private static boolean engineLook(LocalPlayer player, com.coflnet.pathing.astar.AStarWalk engine) {
         net.minecraft.world.phys.Vec3 look = engine.lookPoint();
         if (look == null) {
             hasLook = false; // during a warp the AOTV aim owns the camera
@@ -517,6 +581,11 @@ public final class FollowFeature {
         Entity current = followed;
         // one-hit mode attacks by definition, also with "Attack target" off
         LivingEntity attack = attackOn() ? attackable(current) : null;
+        if (corridorEnabled()) {
+            chaseThroughCorridor(client, player, baritone, current, attack);
+            return;
+        }
+        CORRIDOR_CHASE.stop();
         // Leaves or a wall between us and the target: get closer until it is visible. Only after
         // it stayed hidden / visible for half a second and only on the ground: switching on every
         // flicker of the line of sight (each jump) re-planned the path constantly.
@@ -538,7 +607,7 @@ public final class FollowFeature {
         }
         configure(closeIn && attack != null);
         IFollowProcess follow = baritone.getFollowProcess();
-        EntityObstacles.setTarget(current);
+        EntityObstacles.setCombatTarget(current);
         // Hidden behind a wall, leaves or a slab: getting 3 blocks close is no use when no hit
         // gets through. Walk to a spot in reach with a free line - or give the target up.
         if (seekingSpot && (attack == null || visibleTicks >= HIDDEN_SWITCH_TICKS || seekFor != current)) {
@@ -597,6 +666,32 @@ public final class FollowFeature {
         }
     }
 
+    private static void chaseThroughCorridor(Minecraft client, LocalPlayer player, IBaritone baritone,
+                                             Entity target, LivingEntity attack) {
+        if (CHASE.busy()) CHASE.stop();
+        if (directChase) endDirectChase(client);
+        if (issued != null) {
+            baritone.getFollowProcess().cancel();
+            issued = null;
+        }
+        if (chaseTarget != target) {
+            CORRIDOR_CHASE.stop();
+            chaseTarget = target;
+        }
+        CORRIDOR_CHASE.goTo(target.blockPosition(), 2, false);
+        var result = CORRIDOR_CHASE.tick(client);
+        active = true;
+        hasLook = false;
+        idleLooking = false;
+        if (result == com.coflnet.pathing.PathEngine.Result.FAILED) {
+            giveUp(baritone, target, CORRIDOR_CHASE.status());
+            CORRIDOR_CHASE.stop();
+        }
+        KillAuraFeature.setForcedTarget(attack == null || result != com.coflnet.pathing.PathEngine.Result.ARRIVED
+                        ? null : entity -> entity == attack,
+                PlayerSettings.followCpsMin, PlayerSettings.followCpsMax);
+    }
+
     private static boolean followPlayer(Minecraft client, LocalPlayer player, List<String> names, long now) {
         IBaritone baritone = primary();
         if (baritone == null) return false;
@@ -613,6 +708,7 @@ public final class FollowFeature {
         if (!wasTracking) {
             stopBaritone();
             CHASE.stop();
+            CORRIDOR_CHASE.stop();
             chaseTarget = null;
             queue.clear();
             EntityObstacles.setQueue(null);
@@ -622,7 +718,7 @@ public final class FollowFeature {
         followed = target;
         active = true;
         idleLooking = false;
-        EntityObstacles.setTarget(target);
+        EntityObstacles.setCombatTarget(target);
         KillAuraFeature.setForcedTarget(null);
         configure(false);
         updateLook(client, player, baritone, target, false);
@@ -753,6 +849,11 @@ public final class FollowFeature {
 
     /** Every rendered frame: ease the camera towards the wanted look. */
     public static void frame(Minecraft client) {
+        if (corridorSteering()) {
+            glideValid = false;
+            lastFrameNanos = 0;
+            return;
+        }
         long now = com.coflnet.pathing.sim.SimClock.nanos();
         double dt = lastFrameNanos == 0 ? 0 : Math.min(0.1, (now - lastFrameNanos) / 1e9);
         lastFrameNanos = now;
@@ -840,6 +941,7 @@ public final class FollowFeature {
     }
 
     private static double effectiveDistance(LocalPlayer player, Entity entity) {
+        if (!(entity instanceof Player) && (attackOn() || oneHit())) return com.coflnet.pathing.CombatRoutes.score(player, entity);
         return TargetSwitch.effectiveDistance(player.distanceTo(entity), player.hasLineOfSight(entity));
     }
 
@@ -863,6 +965,7 @@ public final class FollowFeature {
         List<String> wanted = names.stream().map(n -> n.toLowerCase(Locale.ROOT)).toList();
         Entity best = null;
         double bestDistance = MAX_DISTANCE * MAX_DISTANCE;
+        java.util.List<Entity> mobs = new java.util.ArrayList<>();
         for (Entity entity : client.level.entitiesForRendering()) {
             if (entity == player || !entity.isAlive() || entity.isRemoved()
                     || (entity instanceof Player other && (!attacking || other.isSpectator()))) {
@@ -876,6 +979,10 @@ public final class FollowFeature {
                     || hitOnce(target)) {
                 continue;
             }
+            if ((attacking || oneHit()) && !(target instanceof Player)) {
+                if (valid(target, player) && !mobs.contains(target)) mobs.add(target);
+                continue;
+            }
             // a wolf behind blocks counts as farther away: the bot went for those and hit the wall
             double d = com.coflnet.pathing.TargetSwitch.effectiveDistance(
                     Math.sqrt(player.distanceToSqr(target)), player.hasLineOfSight(target));
@@ -885,7 +992,9 @@ public final class FollowFeature {
                 best = target;
             }
         }
-        return best;
+        Entity mob = com.coflnet.pathing.CombatRoutes.pick(player, mobs);
+        if (mob == null || best != null && effectiveDistance(player, best) <= effectiveDistance(player, mob)) return best;
+        return mob;
     }
 
     static boolean nameMatches(Entity entity, String wanted) {
@@ -1015,6 +1124,7 @@ public final class FollowFeature {
     }
 
     private static void stopBaritone() {
+        if (CORRIDOR_CHASE.busy()) CORRIDOR_CHASE.stop();
         if (seekingSpot) {
             stopSeeking(primary());
         }
@@ -1033,7 +1143,7 @@ public final class FollowFeature {
         active = false;
         hasLook = false;
         KillAuraFeature.setForcedTarget(null);
-        EntityObstacles.setTarget(null);
+        EntityObstacles.setCombatTarget(null);
         EntityObstacles.setQueue(null);
     }
 
@@ -1136,7 +1246,8 @@ public final class FollowFeature {
         }
         boolean reached = roamTarget != null
                 && Math.hypot(player.getX() - roamTarget.x, player.getZ() - roamTarget.z) < 3.0;
-        if (roamTarget == null || reached || nowMs - roamSince > ROAM_REPICK_MS || !CHASE.busy()) {
+        if (roamTarget == null || reached || nowMs - roamSince > ROAM_REPICK_MS
+                || !(corridorEnabled() ? CORRIDOR_CHASE.busy() : CHASE.busy())) {
             net.minecraft.world.phys.Vec3 pick = com.coflnet.pathing.KillMap.pick(player.position(), 8.0,
                     () -> ThreadLocalRandom.current().nextDouble());
             if (pick == null) {
@@ -1155,6 +1266,15 @@ public final class FollowFeature {
             }
             roamTarget = pick;
             roamSince = nowMs;
+        }
+        if (corridorEnabled()) {
+            if (CHASE.busy()) CHASE.stop();
+            CORRIDOR_CHASE.goTo(net.minecraft.core.BlockPos.containing(roamTarget), 2, false);
+            CORRIDOR_CHASE.tick(client);
+            hasLook = false;
+            idleLooking = false;
+            KillAuraFeature.setForcedTarget(null);
+            return true;
         }
         CHASE.goTo(net.minecraft.core.BlockPos.containing(roamTarget), 2, false);
         CHASE.tick(client);
@@ -1177,6 +1297,7 @@ public final class FollowFeature {
 
     private static void stopRoam(IBaritone baritone) {
         if (roamTarget != null) CHASE.stop();
+        if (roamTarget != null) CORRIDOR_CHASE.stop();
         if (roamTarget != null && baritone != null && !seekingSpot) {
             baritone.getCustomGoalProcess().onLostControl();
         }
@@ -1206,6 +1327,13 @@ public final class FollowFeature {
 
     /** First queued target that is still a valid target, or null. */
     private static Entity pollQueue(LocalPlayer player) {
+        if (!queue.isEmpty() && attackOn()) {
+            queue.removeIf(entity -> !valid(entity, player));
+            Entity next = com.coflnet.pathing.CombatRoutes.pick(player, queue);
+            queue.remove(next);
+            EntityObstacles.setQueue(queue);
+            return next;
+        }
         while (!queue.isEmpty()) {
             Entity next = queue.remove(0);
             if (valid(next, player)) {
@@ -1242,25 +1370,25 @@ public final class FollowFeature {
             }
             pool.add(mob);
         }
-        net.minecraft.world.phys.Vec3 from = current.position();
+        Entity from = current;
         while (queue.size() < QUEUE_SIZE && !pool.isEmpty()) {
-            Entity best = null;
-            double bestDistance = Double.MAX_VALUE;
-            for (Entity candidate : pool) {
-                double distance = candidate.position().distanceToSqr(from);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    best = candidate;
-                }
+            Entity best;
+            if (attackOn() || oneHit()) {
+                best = com.coflnet.pathing.CombatRoutes.pick(from, pool);
+            } else {
+                Entity origin = from;
+                best = java.util.Collections.min(pool, java.util.Comparator.comparingDouble(origin::distanceToSqr));
             }
             queue.add(best);
             pool.remove(best);
-            from = best.position();
+            from = best;
         }
         EntityObstacles.setQueue(queue);
     }
 
     private static void release() {
+        CORRIDOR_CHASE.stop();
+        CORRIDOR_WALK.releaseKeys(Minecraft.getInstance());
         PLAYER_FOLLOW.reset();
         CHASE.stop();
         WALK.releaseKeys(Minecraft.getInstance());

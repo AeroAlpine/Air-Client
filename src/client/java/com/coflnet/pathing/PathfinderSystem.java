@@ -63,6 +63,7 @@ public final class PathfinderSystem {
     }
 
     private static void tick(Minecraft client) {
+        SneakControl.tick(client);
         LocalPlayer player = client.player;
         if (player == null || client.level == null) {
             DETECTOR.reset();

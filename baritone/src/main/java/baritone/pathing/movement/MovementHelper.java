@@ -139,6 +139,7 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static Ternary canWalkThroughBlockState(BlockState state) {
+        if (LeafClearance.isLeaves(state)) return NO;
         Block block = state.getBlock();
         if (block instanceof AirBlock) {
             return YES;
@@ -231,6 +232,7 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static Ternary fullyPassableBlockState(BlockState state) {
+        if (LeafClearance.isLeaves(state)) return NO;
         Block block = state.getBlock();
         if (block instanceof AirBlock) { // early return for most common case
             return YES;
@@ -406,6 +408,7 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static Ternary canWalkOnBlockState(BlockState state) {
+        if (LeafClearance.isLeaves(state)) return NO;
         Block block = state.getBlock();
         if (isBlockNormalCube(state) && (block != Blocks.MAGMA_BLOCK || Baritone.settings().allowWalkOnMagmaBlocks.value) && block != Blocks.BUBBLE_COLUMN && block != Blocks.HONEY_BLOCK) {
             return YES;
@@ -689,6 +692,19 @@ public interface MovementHelper extends ActionCosts, Helper {
     static boolean needsJump(IPlayerContext ctx, BlockPos dest) {
         double rise = floorHeight(ctx, dest) - ctx.player().position().y;
         return rise > ctx.player().maxUpStep() + 1.0E-3;
+    }
+
+    /** Sum of horizontal drag multipliers before dropping to the landing height. */
+    static double airCoastFactor(double vy, double gravity, double height) {
+        double y = 0, factor = 0, drag = 1;
+        for (int tick = 0; tick < 100; tick++) {
+            y += vy;
+            factor += drag;
+            vy = (vy - gravity) * 0.98;
+            drag *= 0.91;
+            if (vy < 0 && y <= -height) break;
+        }
+        return factor;
     }
 
     /**

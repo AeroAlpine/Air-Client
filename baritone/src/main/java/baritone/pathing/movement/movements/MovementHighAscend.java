@@ -24,6 +24,7 @@ import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.input.Input;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.LeafClearance;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
@@ -104,6 +105,7 @@ public class MovementHighAscend extends Movement {
                     && MovementHelper.canWalkOn(context, destX, y, destZ)) {
                 continue; // a normal ascend + ascend covers this
             }
+            if (!LeafClearance.highJumpClear(context, x, y, z, direction)) return;
             res.y = y + h;
             res.cost = WALK_ONE_BLOCK_COST + JUMP_ONE_BLOCK_COST + context.jumpPenalty + h * 1.5D;
             return;
@@ -157,32 +159,35 @@ public class MovementHighAscend extends Movement {
         double px = ctx.player().position().x;
         double pz = ctx.player().position().z;
         if (!ctx.player().onGround() || ctx.playerFeet().y > src.y) {
-            // Air Client: in the air only push onto the ledge once we are above it (or at the top
-            // of the jump). Pushing at once moved the head under the ledge's edge and the jump
-            // ended there (level 11: "high ascend without gain" again and again under a roof).
-            boolean aboveLedge = ctx.player().position().y >= dest.getY() - 0.1;
-            boolean atTop = ctx.player().getDeltaMovement().y < 0.05;
-            if (!aboveLedge && !atTop) {
+            // Keep the takeoff column until the feet clear the ledge. If a jump was cut short,
+            // land back at the takeoff instead of drifting underneath an unreachable platform.
+            if (ctx.player().position().y < dest.getY() - 0.1) {
                 state.setInput(Input.MOVE_FORWARD, false);
             }
             return state;
         }
 
-        int xAxis = Math.abs(direction.getStepX());
-        int zAxis = Math.abs(direction.getStepZ());
         // Air Client: jump only with the whole body in the take-off column, next to the ledge -
         // not under it. At SkyBlock speed the run-up overshot into the next column (under the roof
         // of level 11) and the jump hit the ceiling. Line up sneaking (slow), then jump.
-        double alongOff = xAxis * Math.abs((src.getX() + 0.5D) - px) + zAxis * Math.abs((src.getZ() + 0.5D) - pz);
-        double sideDist = zAxis * Math.abs((dest.getX() + 0.5D) - px) + xAxis * Math.abs((dest.getZ() + 0.5D) - pz);
+        // Line up with the keys only, the view stays on the ledge: turning round to the block
+        // centre and back (moveTowards src) was the back-and-forth tweak under the step - the
+        // server yaw jumped 90-136 degrees a tick (path log 22:24, recording "er tweked").
+        double ux = direction.getStepX(), uz = direction.getStepZ();
+        double cx = (src.getX() + 0.5D) - px, cz = (src.getZ() + 0.5D) - pz;
+        double errAlong = cx * ux + cz * uz;          // + = the centre is ahead (towards the ledge)
+        double errLeft = cx * uz - cz * ux;           // + = the centre is to our left
         net.minecraft.world.phys.Vec3 v = ctx.player().getDeltaMovement();
-        if (alongOff > 0.2D || sideDist > 0.2D || Math.hypot(v.x, v.z) > 0.12D) {
-            MovementHelper.moveTowards(ctx, state, src);
+        // With Jump Boost, even the first few ticks of drift can put the player's head under
+        // the ledge. A centered takeoff needs the same margin on slabs as on full blocks.
+        boolean lined = Math.abs(errAlong) <= 0.15D && Math.abs(errLeft) <= 0.15D;
+        if (!lined || v.horizontalDistanceSqr() > 0.03D * 0.03D) {
             state.setInput(Input.SNEAK, true);
             state.setInput(Input.SPRINT, false);
-            if (alongOff <= 0.2D && sideDist <= 0.2D) {
-                state.setInput(Input.MOVE_FORWARD, false); // in place: only let the speed die down
-            }
+            state.setInput(Input.MOVE_FORWARD, errAlong > 0.15D);
+            state.setInput(Input.MOVE_BACK, errAlong < -0.15D);
+            state.setInput(Input.MOVE_LEFT, errLeft > 0.15D);
+            state.setInput(Input.MOVE_RIGHT, errLeft < -0.15D);
             return state;
         }
         state.setInput(Input.MOVE_FORWARD, false);

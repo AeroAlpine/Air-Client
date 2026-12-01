@@ -4,7 +4,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -32,9 +31,8 @@ public class BazaarPriceHistory {
     private static final long CACHE_MS = 30 * 60 * 1000L;
     private static final long FAIL_CACHE_MS = 60 * 1000L;
     private static final Map<String, Cached> CACHE = new ConcurrentHashMap<>();
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .build();
+    private static final com.coflnet.utils.SafeHttpClient CLIENT =
+            new com.coflnet.utils.SafeHttpClient("BazaarPriceHistory", Duration.ofSeconds(5));
 
     private static class Cached {
         final Snapshot snapshot;

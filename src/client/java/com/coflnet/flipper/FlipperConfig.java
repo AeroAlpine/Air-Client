@@ -84,6 +84,8 @@ public class FlipperConfig {
     }
 
     public boolean isBlocked(String productId, String displayName) {
+        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(productId)
+                || com.coflnet.ahflipper.NpcFlipper.isReservedItem(displayName)) return true;
         if (blacklist == null || blacklist.isEmpty()) {
             return false;
         }

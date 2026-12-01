@@ -249,6 +249,11 @@ public class MovementDiagonal extends Movement {
             }
         }
         res.cost = multiplier * SQRT_2;
+        // Air Client: a diagonal over a corner with a hole on one side: at speed the body cuts over
+        // the hole and drops (big course, staircases and turns). Prefer the two straight steps.
+        if (!MovementHelper.canWalkOn(context, x, y - 1, destZ) || !MovementHelper.canWalkOn(context, destX, y - 1, z)) {
+            res.cost += Baritone.settings().diagonalHolePenalty.value;
+        }
         if (descend) {
             res.cost += Math.max(FALL_N_BLOCKS_COST[1], CENTER_AFTER_FALL_COST);
             res.y = y - 1;

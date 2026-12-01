@@ -42,12 +42,14 @@ final class AutomationGate {
         }
         // Releases an orphaned lease first; otherwise a hung flow blocked all
         // AH automation until someone happened to call isBusy().
-        currentLease();
+        Lease previous = currentLease();
+        boolean higherPriority = previous != null && NpcFlipper.OWNER.equals(previous.owner)
+                && !NpcFlipper.OWNER.equals(owner);
+        if (previous != null && !higherPriority) return null;
         Lease lease = new Lease(owner, bid);
-        if (!CURRENT.compareAndSet(null, lease)) {
-            return null;
-        }
+        if (!CURRENT.compareAndSet(previous, lease)) return null;
         lastActivityAt = lease.startedAt;
+        if (higherPriority) NpcFlipper.preempted(previous);
         return lease;
     }
 
@@ -91,6 +93,10 @@ final class AutomationGate {
                     + "s freigegeben");
         }
         return CURRENT.get();
+    }
+
+    static boolean owns(Lease lease) {
+        return lease != null && CURRENT.get() == lease;
     }
 
     static boolean isBusy() {

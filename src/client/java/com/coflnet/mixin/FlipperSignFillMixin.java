@@ -7,12 +7,15 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignText;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LocalPlayer.class)
 public class FlipperSignFillMixin {
+    @Unique private long flipperSignCloseDelay;
     @Inject(method = "openTextEdit", at = @At("HEAD"))
     private void flipperFillSign(SignBlockEntity sign, boolean front, CallbackInfo ci) {
         String text = SignInput.takeIfFresh(10_000L);
@@ -31,20 +34,26 @@ public class FlipperSignFillMixin {
                     signText.getColor(),
                     signText.hasGlowingText()
             ), front);
-            Minecraft client = Minecraft.getInstance();
-            Thread.startVirtualThread(() -> {
-                try {
-                    Thread.sleep(closeDelay);
-                    client.execute(() -> {
-                        if (client.gui.screen() != null) {
-                            client.gui.screen().onClose();
-                        }
-                    });
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            });
+            flipperSignCloseDelay = closeDelay;
         } catch (Exception ignored) {
         }
+    }
+
+    @Inject(method = "openTextEdit", at = @At("RETURN"))
+    private void flipperScheduleClose(SignBlockEntity sign, boolean front, CallbackInfo ci) {
+        long delay = flipperSignCloseDelay;
+        flipperSignCloseDelay = 0;
+        Minecraft client = Minecraft.getInstance();
+        if (delay == 0 || !(client.gui.screen() instanceof AbstractSignEditScreen editor)) return;
+        Thread.startVirtualThread(() -> {
+            try {
+                Thread.sleep(delay);
+                client.execute(() -> {
+                    if (client.gui.screen() == editor) editor.onClose();
+                });
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
     }
 }

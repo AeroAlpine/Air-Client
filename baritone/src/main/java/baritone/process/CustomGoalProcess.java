@@ -94,6 +94,19 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
         return this.state != State.NONE;
     }
 
+    /**
+     * Air Client: a new goal while walking (the next point of a long route) without dropping the
+     * current path: it is walked to its end and the next segment is planned from there towards
+     * the new goal - no stop to plan again from scratch.
+     */
+    public void retarget(Goal goal) {
+        if (this.state != State.EXECUTING || goal == null) {
+            setGoalAndPath(goal);
+            return;
+        }
+        this.goal = goal;
+    }
+
     @Override
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         switch (this.state) {

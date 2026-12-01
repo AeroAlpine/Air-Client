@@ -4,7 +4,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -22,8 +21,8 @@ import java.util.regex.Pattern;
  * once (Mojang profile lookup) and cached.
  */
 public final class AhProtectedBidders {
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5)).build();
+    private static final com.coflnet.utils.SafeHttpClient CLIENT =
+            new com.coflnet.utils.SafeHttpClient("AhProtectedBidders", Duration.ofSeconds(5));
     private static final long CACHE_MS = 6 * 60 * 60_000L;
     private static final long MISS_CACHE_MS = 10 * 60_000L;
     /** "[Auction] helitisy outbid you by 100,000 coins for Squash Helmet CLICK" */

@@ -285,10 +285,10 @@ public final class RecordedLevel {
     }
 
     /** Server thread: place every recorded block (and, once per game session, the ground under them). */
-    public void build(ServerLevel world) {
+    public void build(ServerLevel world, BlockPos offset) {
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         for (int i = 0; i < positions.length; i++) {
-            at.set(positions[i]);
+            at.set(positions[i]).move(offset);
             if (world.getBlockState(at) != states[i]) world.setBlock(at, states[i], FLAGS);
         }
         if (!groundDone && fillGround) {

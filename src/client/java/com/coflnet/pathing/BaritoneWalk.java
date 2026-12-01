@@ -22,6 +22,22 @@ public final class BaritoneWalk {
         BaritoneWarpExecutor.install();
     }
 
+    /**
+     * Walking (not combat): Baritone turns the real camera ({@link BaritoneCamera}) - camera and
+     * walking direction are one, no separate server rotation.
+     */
+    private final boolean cameraFollows;
+
+    public BaritoneWalk() {
+        this(false);
+    }
+
+    public BaritoneWalk(boolean cameraFollows) {
+        this.cameraFollows = cameraFollows;
+    }
+
+    private static BaritoneWalk activeWalk;
+
     private BlockPos goal;
     private int radius;
     private boolean warps;
@@ -34,6 +50,8 @@ public final class BaritoneWalk {
     private Vec3 lastPos = Vec3.ZERO;
     private Vec3 look;
     private int replans;
+    private int corrections;
+    private boolean recovering;
 
     public boolean same(BlockPos target, int r, boolean allowWarps) {
         return goal != null && goal.equals(target) && radius == r && warps == allowWarps;
@@ -42,7 +60,8 @@ public final class BaritoneWalk {
     /** Combat retargets a moving mob often; a nearby new block keeps the current path. */
     public void goTo(BlockPos target, int r, boolean allowWarps) {
         if (target == null) return;
-        if (goal != null && goal.distSqr(target) <= 9 && radius == Math.max(0, r) && warps == allowWarps) {
+        if (goal != null && (recovering || goal.distSqr(target) <= 9)
+                && radius == Math.max(0, r) && warps == allowWarps) {
             goal = target;
             return;
         }
@@ -58,6 +77,29 @@ public final class BaritoneWalk {
     public boolean cameraCritical() {
         return aimingWarp();
     }
+    /**
+     * A new goal while walking (next point of a route): the current path goes on and the next
+     * segment is planned from its end - no stop. Not walking: like {@link #start}.
+     */
+    public void retarget(BlockPos target, int r, boolean allowWarps) {
+        if (target == null || same(target, r, allowWarps)) return;
+        IBaritone baritone = baritone();
+        boolean walking = baritone != null && goal != null && warps == allowWarps
+                && result == PathEngine.Result.RUNNING
+                && (baritone.getPathingBehavior().isPathing() || baritone.getPathingBehavior().hasPath());
+        if (!walking || !(baritone.getCustomGoalProcess() instanceof baritone.process.CustomGoalProcess process)) {
+            start(target, r, allowWarps);
+            return;
+        }
+        goal = target;
+        radius = Math.max(0, r);
+        long now = com.coflnet.pathing.sim.SimClock.millis();
+        lastProgressAt = now;
+        replans = 0;
+        brakeTicks = 0;
+        process.retarget(new GoalNear(goal, radius));
+    }
+
     public void start(BlockPos target, int r, boolean allowWarps) {
         if (same(target, r, allowWarps)) return;
         stop();
@@ -72,6 +114,7 @@ public final class BaritoneWalk {
         planningSince = now;
         replanAt = 0;
         replans = 0;
+        rewalks = 0;
         lastPos = playerPos();
         configure();
         beginPath();
@@ -84,10 +127,55 @@ public final class BaritoneWalk {
             return PathEngine.Result.IDLE;
         }
         long now = com.coflnet.pathing.sim.SimClock.millis();
+        if (recovering) {
+            if (!RepathGate.playerSettled(player) || player.getDeltaMovement().horizontalDistanceSqr() > 0.08 * 0.08) {
+                if (now - lastProgressAt > 4_000L) fail("could not settle after a position correction");
+                return result;
+            }
+            recovering = false;
+            lastPos = player.position();
+            lastProgressAt = now;
+            if (inGoal(player)) arrive();
+            else beginPath();
+            return result;
+        }
+        if (braking && !steppingBack && player.onGround()
+                && Math.hypot(player.getDeltaMovement().x, player.getDeltaMovement().z) > 0.03) {
+            // still sliding after the stop on an exact goal: keep sneaking until we stand, even when
+            // the slide carried us over the goal block's edge (letting go there slid us off the end)
+            brake(mc, player, player.getDeltaMovement());
+            status = "Stopping";
+            return result == PathEngine.Result.ARRIVED ? result : PathEngine.Result.RUNNING;
+        }
+        if (braking && player.onGround() && !inGoal(player) && goal != null && overhanging(mc, player)) {
+            // stopped hanging over the edge behind the goal block: letting go of sneak there drops
+            // us - sneak back onto the goal (keys towards it from the yaw we have now)
+            Vec3 to = Vec3.atBottomCenterOf(goal).subtract(player.position());
+            Vec3 f = Vec3.directionFromRotation(0, player.getYRot());
+            // left of the view (f) is (f.z, -f.x): yaw 0 looks south, A walks east
+            double fwd = to.x * f.x + to.z * f.z, left = to.x * f.z - to.z * f.x;
+            mc.options.keyUp.setDown(fwd > 0.1);
+            mc.options.keyDown.setDown(fwd < -0.1);
+            mc.options.keyLeft.setDown(left > 0.1);
+            mc.options.keyRight.setDown(left < -0.1);
+            SneakControl.hold("walk");
+            steppingBack = true;
+            status = "Back onto the spot";
+            return PathEngine.Result.RUNNING;
+        }
+        if (result == PathEngine.Result.ARRIVED && radius == 0 && player.onGround() && !inGoal(player)
+                && rewalks < 3) {
+            // an exact goal (a spot) and we slid off it again: walk back onto it
+            rewalks++;
+            result = PathEngine.Result.RUNNING;
+            status = "Back onto the spot";
+            brakeTicks = 0;
+            beginPath();
+        }
         if (result == PathEngine.Result.ARRIVED || result == PathEngine.Result.FAILED) {
             return result;
         }
-        if (inGoal(player)) {
+        if (RepathGate.playerSettled(player) && inGoal(player)) {
             // an exact goal (radius 0: a pillar top, a spot): there means standing still on it. At
             // SkyBlock speed the slide after the last step carried the bot over the edge.
             Vec3 v = player.getDeltaMovement();
@@ -158,7 +246,11 @@ public final class BaritoneWalk {
                 fail("no progress");
             }
         }
-        look = steadyInAir(player, lookAlongPath(baritone, player));
+        Vec3 ahead = lookAlongPath(baritone, player);
+        // no point (end of the path, a warp): no look target - the camera stays where it is (an old
+        // point kept here was passed at the end and turned the camera round in circles)
+        look = ahead == null ? null : steadyInAir(player, calm(player, ahead));
+        if (cameraFollows) cameraTick(baritone, player);
         return result;
     }
 
@@ -169,6 +261,7 @@ public final class BaritoneWalk {
         configure();
         try {
             baritone.getCustomGoalProcess().setGoalAndPath(new GoalNear(goal, Math.max(0, radius)));
+            activeWalk = this;
             result = PathEngine.Result.RUNNING;
             status = "Walking";
             planningSince = 0;
@@ -185,18 +278,23 @@ public final class BaritoneWalk {
         s.allowPlace.value = false;
         s.allowInventory.value = false;
         s.antiCheatCompatibility.value = true;
-        // The camera is ours; the server gets Baritone's smooth walking rotation.
-        s.freeLook.value = true;
+        // walking: Baritone turns the real camera (= what the server sees); combat: the camera is
+        // ours (it aims at the mob) and the server gets Baritone's walking rotation
+        s.freeLook.value = !cameraFollows;
         // Baritone plans the warp moves; BaritoneWarpExecutor only performs the AOTV click.
         s.allowTeleportMoves.value = warps;
         s.allowEtherwarpMoves.value = warps && AotvAssist.etherwarpAllowed()
                 && pingplus.voicechat.client.PlayerSettings.miningBotEtherwarp;
         PathfinderTuning.apply(s, false);
+        if (cameraFollows) {
+            // the turn speed of the walking view (setting in degrees per second)
+            s.maxYawChangePerTick.value = (float) Math.clamp(PathfinderConfig.get().pathTurnDegPerSec / 20.0, 1.0, 60.0);
+        }
     }
 
     private boolean inGoal(LocalPlayer player) {
         if (goal == null) return true;
-        BlockPos feet = player.blockPosition();
+        BlockPos feet = pingplus.voicechat.client.FollowFeature.arrivalCell(player, this);
         double dy = feet.getY() - goal.getY();
         double dx = feet.getX() - goal.getX();
         double dz = feet.getZ() - goal.getZ();
@@ -205,34 +303,71 @@ public final class BaritoneWalk {
         return dx * dx + dy * dy + dz * dz <= r * r;
     }
 
+    /**
+     * Where the camera looks while walking: a point on the path ahead - continuous along the
+     * path, not jumping from block to block - at head height above the path's floor there. On flat
+     * ground that is a level look straight down the path; up a slope or before a drop the floor
+     * there is higher or lower and the view follows (calmly, see {@link #steadyInAir}). Faster =
+     * further ahead, so single-block zig-zags do not swing the view.
+     */
     private static Vec3 lookAlongPath(IBaritone baritone, LocalPlayer player) {
-        IPath path = baritone.getPathingBehavior().getPath().orElse(null);
-        if (path == null) return null;
-        List<BetterBlockPos> positions = path.positions();
+        baritone.api.pathing.path.IPathExecutor executor = baritone.getPathingBehavior().getCurrent();
+        if (executor == null || executor.getPath() == null) return null;
+        List<BetterBlockPos> positions = executor.getPath().positions();
         if (positions.isEmpty()) return null;
-        int near = 0;
-        double best = Double.MAX_VALUE;
-        for (int i = 0; i < positions.size(); i++) {
-            double d = positions.get(i).distSqr(player.blockPosition());
-            if (d < best) {
-                best = d;
-                near = i;
-            }
+        Vec3 v = player.getDeltaMovement();
+        double speed = Math.hypot(v.x, v.z);
+        // the player looks at the floor ~6 blocks ahead (15 degrees down at SkyBlock speed)
+        double ahead = Math.clamp(4.5 + speed * 2.5, 4.0, 8.0);
+        Vec3 p = MovementStyle.pointAlongPath(positions, executor.getPosition() + 1, player.position(), ahead);
+        if (p == null || Math.hypot(p.x - player.getX(), p.z - player.getZ()) < 1.5) return null;
+        return new Vec3(p.x, p.y, p.z); // the path's floor there (slopes and drops follow)
+    }
+
+    /**
+     * Walking with the camera = Baritone's rotation: the pitch is ours (head height along the
+     * path, calm in the air), the yaw Baritone's; the camera glides to next tick's rotation.
+     */
+    private void cameraTick(IBaritone b, LocalPlayer player) {
+        baritone.behavior.LookBehavior.walkPitch = look == null ? Float.NaN
+                : (float) Math.toDegrees(-Math.atan2(look.y - player.getEyeY(),
+                Math.max(0.5, Math.hypot(look.x - player.getX(), look.z - player.getZ()))));
+        if (AotvAssist.isBusy() || !(b.getLookBehavior() instanceof baritone.behavior.LookBehavior lb)) {
+            BaritoneCamera.stop();
+            return;
         }
-        Vec3 feet = player.position();
-        double bestAhead = Double.MAX_VALUE;
-        Vec3 chosen = null;
-        for (int i = near; i < positions.size(); i++) {
-            Vec3 p = Vec3.atBottomCenterOf(positions.get(i)).add(0, PathLine.MID, 0);
-            double ahead = p.distanceTo(feet);
-            // 3+ blocks ahead: a step up 2 blocks in front tilted the view by 25-45 degrees at once
-            if (ahead >= 3.0 && ahead < bestAhead) {
-                bestAhead = ahead;
-                chosen = p;
-            }
-            if (ahead > 6.0) break;
+        lb.predictNextRotation().ifPresentOrElse(
+                r -> BaritoneCamera.record(player, r.getYaw(), r.getPitch()),
+                BaritoneCamera::stop);
+    }
+
+    /** The calm walking yaw (see {@link #calm}). */
+    private Float calmYaw;
+
+    /**
+     * Calm view direction: small left/right swings of the point ahead (zig-zags, diagonal steps,
+     * the path wobbling around blocks) are damped hard, real turns are followed smoothly. The
+     * camera only shows the walk (Baritone steers with its own rotation).
+     */
+    private Vec3 calm(LocalPlayer player, Vec3 point) {
+        if (point == null) {
+            calmYaw = null;
+            return null;
         }
-        return chosen;
+        double dx = point.x - player.getX(), dz = point.z - player.getZ();
+        double flat = Math.hypot(dx, dz);
+        float want = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        if (calmYaw == null) {
+            calmYaw = want;
+        } else {
+            float delta = net.minecraft.util.Mth.wrapDegrees(want - calmYaw);
+            float step = Math.abs(delta) > 50f
+                    ? Math.clamp(delta * 0.3f, -12f, 12f)   // a real corner: turn with it
+                    : Math.clamp(delta * 0.12f, -2.5f, 2.5f); // a wobble: hardly move
+            calmYaw = calmYaw + step;
+        }
+        double rad = Math.toRadians(calmYaw + 90.0);
+        return new Vec3(player.getX() + Math.cos(rad) * flat, point.y, player.getZ() + Math.sin(rad) * flat);
     }
 
     /** Pitch towards the look point when we left the ground (null on the ground). */
@@ -256,9 +391,9 @@ public final class BaritoneWalk {
             // on the ground: the view follows slopes and steps, but calmly - at most 4 degrees a
             // tick and within -30..25 (path recorder: Ascend steps flipped the pitch 20-44 degrees
             // up and down within two ticks)
-            float target = Math.clamp(wanted, -30f, 25f);
+            float target = Math.clamp(wanted, -25f, 20f);
             float from = walkPitch == null ? target : walkPitch;
-            walkPitch = from + Math.clamp(target - from, -4f, 4f);
+            walkPitch = from + Math.clamp(target - from, -3f, 3f);
             airPitch = walkPitch;
         } else if (airPitch != null) {
             walkPitch = airPitch; // in the air: the pitch of the take-off stays
@@ -270,7 +405,7 @@ public final class BaritoneWalk {
     }
 
     public Vec3 lookPoint() {
-        return look;
+        return cameraFollows ? null : look; // walking: Baritone turns the camera itself
     }
 
     public boolean aimingWarp() {
@@ -295,6 +430,13 @@ public final class BaritoneWalk {
     }
 
     public void stop() {
+        if (activeWalk == this) activeWalk = null;
+        corrections = 0;
+        recovering = false;
+        if (cameraFollows) {
+            BaritoneCamera.stop();
+            baritone.behavior.LookBehavior.walkPitch = Float.NaN;
+        }
         IBaritone baritone = baritone();
         if (baritone != null) {
             try {
@@ -318,18 +460,30 @@ public final class BaritoneWalk {
 
     private int brakeTicks;
     private boolean braking;
+    private int rewalks;
+    /** Sneaking back onto the goal block from the edge behind it. */
+    private boolean steppingBack;
 
-    /** Keys against the slide (relative to where the player looks). */
+    /**
+     * Stopping on an exact goal: let go of every direction key and sneak. Ground friction stops
+     * the slide (~0.7 blocks at SkyBlock speed) and vanilla sneaking never steps off a block edge.
+     * Counter keys were relative to the camera, which was still turning at the end of the path:
+     * the "brake" pushed sideways off the last block (speed course, dead end).
+     */
     private void brake(Minecraft mc, LocalPlayer player, Vec3 v) {
-        Vec3 f = Vec3.directionFromRotation(0, player.getYRot());
-        double fwd = v.x * f.x + v.z * f.z;
-        double side = v.x * -f.z + v.z * f.x; // + = moving to the player's left
-        mc.options.keyDown.setDown(fwd > 0.02);
-        mc.options.keyUp.setDown(fwd < -0.02);
-        mc.options.keyLeft.setDown(side < -0.02);
-        mc.options.keyRight.setDown(side > 0.02);
+        mc.options.keyUp.setDown(false);
+        mc.options.keyDown.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
         mc.options.keySprint.setDown(false);
+        SneakControl.hold("walk");
         braking = true;
+    }
+
+    /** No block under the middle of the feet (standing on an edge only thanks to sneaking). */
+    private static boolean overhanging(Minecraft mc, LocalPlayer player) {
+        BlockPos below = BlockPos.containing(player.getX(), player.getY() - 0.2, player.getZ());
+        return mc.level.getBlockState(below).getCollisionShape(mc.level, below).isEmpty();
     }
 
     private void releaseBrake(Minecraft mc) {
@@ -338,7 +492,35 @@ public final class BaritoneWalk {
         mc.options.keyUp.setDown(false);
         mc.options.keyLeft.setDown(false);
         mc.options.keyRight.setDown(false);
+        SneakControl.release("walk"); // stays down at least half a second, then goes
         braking = false;
+        steppingBack = false;
+    }
+
+    static void onPositionCorrection(Minecraft mc, Vec3 before) {
+        BaritoneWalk walk = activeWalk;
+        LocalPlayer player = mc.player;
+        if (walk == null || !walk.busy() || player == null || player.position().distanceToSqr(before) < 0.25 * 0.25) {
+            return;
+        }
+        if (AotvAssist.isExpectedArrival(player)) return;
+
+        IBaritone baritone = baritone();
+        if (baritone == null) return;
+        baritone.getPathingBehavior().forceCancel();
+        baritone.getInputOverrideHandler().clearAllKeys();
+        AotvAssist.cancelUnexpectedArrival(mc, player, baritone);
+        walk.releaseBrake(mc);
+        walk.look = null;
+        if (walk.cameraFollows) BaritoneCamera.stop();
+        if (++walk.corrections > 1) {
+            walk.fail("repeated server position corrections");
+            return;
+        }
+        walk.recovering = true;
+        walk.result = PathEngine.Result.PLANNING;
+        walk.status = "Waiting for a stable position after server correction";
+        walk.lastProgressAt = com.coflnet.pathing.sim.SimClock.millis();
     }
 
     private void stopBaritone() {
@@ -351,6 +533,10 @@ public final class BaritoneWalk {
     }
 
     private void arrive() {
+        if (cameraFollows) {
+            BaritoneCamera.stop();
+            baritone.behavior.LookBehavior.walkPitch = Float.NaN;
+        }
         releaseBrake(Minecraft.getInstance());
         look = null;
         result = PathEngine.Result.ARRIVED;
@@ -366,6 +552,12 @@ public final class BaritoneWalk {
     }
 
     private void fail(String why) {
+        if (activeWalk == this) activeWalk = null;
+        recovering = false;
+        if (cameraFollows) {
+            BaritoneCamera.stop();
+            baritone.behavior.LookBehavior.walkPitch = Float.NaN;
+        }
         releaseBrake(Minecraft.getInstance());
         result = PathEngine.Result.FAILED;
         status = "No way: " + why;

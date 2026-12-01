@@ -6,7 +6,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -27,9 +26,8 @@ import java.util.function.Consumer;
 
 public final class CoflAuctionFeed {
     private static final String WS_URL = "wss://sky.coflnet.com/skyblock";
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(15))
-            .build();
+    private static final com.coflnet.utils.SafeHttpClient CLIENT =
+            new com.coflnet.utils.SafeHttpClient("CoflAuctionFeed", Duration.ofSeconds(15));
     private static final AtomicInteger MESSAGE_ID = new AtomicInteger(1);
     private static final Map<String, Long> SEEN = new ConcurrentHashMap<>();
 
@@ -125,6 +123,7 @@ public final class CoflAuctionFeed {
                 status = "Fehler";
                 errorCount++;
                 System.out.println("[AH-Flipper] Feed-Fehler: " + e);
+                CLIENT.check(e);
             }
             if (!running) {
                 break;

@@ -1,6 +1,7 @@
 package com.coflnet.mixin;
 
 import com.coflnet.pathing.PathRecorder;
+import com.coflnet.pathing.PathPacketTrace;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
@@ -21,6 +22,8 @@ public class PathSetbackMixin {
     private double cofl$beforeZ;
     @Unique
     private boolean cofl$hasBefore;
+    @Unique
+    private long cofl$traceAt;
 
     @Inject(method = "handleMovePlayer", at = @At("HEAD"))
     private void cofl$beforeTeleport(ClientboundPlayerPositionPacket packet, CallbackInfo ci) {
@@ -33,6 +36,7 @@ public class PathSetbackMixin {
         cofl$beforeY = client.player.getY();
         cofl$beforeZ = client.player.getZ();
         cofl$hasBefore = true;
+        cofl$traceAt = PathPacketTrace.correctionStart(client);
     }
 
     @Inject(method = "handleMovePlayer", at = @At("TAIL"))
@@ -46,6 +50,11 @@ public class PathSetbackMixin {
             PathRecorder.onServerTeleport(client, cofl$beforeX, cofl$beforeY, cofl$beforeZ);
         } catch (RuntimeException e) {
             System.out.println("[Pathfinder] Recorder-Fehler: " + e);
+        }
+        try {
+            PathPacketTrace.correction(client, packet, cofl$traceAt, cofl$beforeX, cofl$beforeY, cofl$beforeZ);
+        } catch (RuntimeException e) {
+            System.out.println("[Pathfinder] Packet trace: " + e);
         }
     }
 }
