@@ -484,12 +484,56 @@ public final class WarpPlanner {
      * floor below; looking 9 degrees down from standing stops where the ray gets within a block
      * of the ground. Null when the first step is blocked ("There are blocks in the way!").
      */
+    public static Vec3 teleportFloor(Level level, Vec3 eye, Vec3 dir, int reach) {
+        Vec3 end = simulateTeleport(level, eye, dir, reach);
+        return end == null ? null : fallToGround(level, end);
+    }
+
+    /** Fit a plain teleport to its intended landing from the actual eyes after releasing sneak. */
+    public static Hop fitTeleport(Level level, Vec3 eye, Vec3 target, Vec3 planned, int reach) {
+        if (reach <= 0 || eye.distanceTo(target) > reach + MAX_FALL + 2) return null;
+        Vec3 offset = target.subtract(eye);
+        double yaw = Math.toDegrees(Math.atan2(-offset.x, offset.z));
+        double pitch = -Math.toDegrees(Math.atan2(offset.y + EYE, Math.hypot(offset.x, offset.z)));
+        double plannedPitch = -Math.toDegrees(Math.asin(Math.clamp(planned.normalize().y, -1, 1)));
+        Vec3 best = null;
+        double error = 1.95 * 1.95;
+        for (int i = -1; i < 24; i++) {
+            Vec3 dir = planned;
+            if (i >= 0) {
+                double base = i % 2 == 0 ? pitch : plannedPitch;
+                double tilt = switch (i / 6) { case 1 -> -6; case 2 -> 6; case 3 -> -12; default -> 0; };
+                double side = switch ((i / 2) % 3) { case 1 -> -3; case 2 -> 3; default -> 0; };
+                dir = Vec3.directionFromRotation((float) Math.clamp(base + tilt, -89, 89), (float)(yaw + side));
+            }
+            Vec3 floor = teleportFloor(level, eye, dir, reach);
+            if (floor == null || Math.abs(floor.y - target.y) > 1.0) continue;
+            double d = floor.distanceToSqr(target);
+            if (d < error) {
+                best = dir;
+                error = d;
+                if (d < 0.26 * 0.26) break;
+            }
+        }
+        return best == null ? null : new Hop(Kind.TELEPORT, eye.add(best.scale(4)), target, false, best);
+    }
+
     public static Vec3 simulateTeleport(Level level, Vec3 eye, Vec3 dir, double reach) {
         Vec3 unit = dir.normalize();
         BlockPos last = null;
+        BlockPos start = BlockPos.containing(eye);
+        boolean leavingLava = level.getFluidState(start).is(net.minecraft.tags.FluidTags.LAVA)
+                || level.getFluidState(start.below()).is(net.minecraft.tags.FluidTags.LAVA);
         for (double t = 0.5; t <= reach + 1.0E-6; t += 0.5) {
             Vec3 p = eye.add(unit.scale(t));
             BlockPos at = BlockPos.containing(p);
+            if (leavingLava && (level.getFluidState(at).is(net.minecraft.tags.FluidTags.LAVA)
+                    || level.getFluidState(at.below()).is(net.minecraft.tags.FluidTags.LAVA))) {
+                if (!level.getBlockState(at).getCollisionShape(level, at).isEmpty()
+                        || !level.getBlockState(at.below()).getCollisionShape(level, at.below()).isEmpty()) break;
+                continue;
+            }
+            leavingLava = false;
             if (!free(level, at) || !free(level, at.below())) {
                 break;
             }
@@ -531,22 +575,30 @@ public final class WarpPlanner {
     }
 
     /** Feet position after falling from {@code feet}, null over a deep drop, lava or the void. */
-    private static Vec3 fallToGround(Level level, Vec3 feet) {
+    public static Vec3 fallToGround(Level level, Vec3 feet) {
         BlockPos pos = BlockPos.containing(feet);
         for (int i = 0; i <= MAX_FALL; i++) {
             BlockPos below = pos.below(i + 1);
             if (!level.isInWorldBounds(below)) {
                 return null;
             }
+            if (!level.hasChunkAt(below)) return null;
             BlockState state = level.getBlockState(below);
-            if (!state.getFluidState().isEmpty() && !state.getFluidState().isSource()) {
-                continue;
-            }
             if (state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
                 return null;
             }
-            if (!state.getCollisionShape(level, below).isEmpty()) {
-                return new Vec3(feet.x, below.getY() + 1.0, feet.z);
+            var shape = state.getCollisionShape(level, below);
+            if (!shape.isEmpty()) {
+                double highest = Double.NEGATIVE_INFINITY;
+                double x = feet.x - below.getX(), z = feet.z - below.getZ();
+                for (var box : shape.toAabbs()) {
+                    if (x >= box.minX && x <= box.maxX && z >= box.minZ && z <= box.maxZ)
+                        highest = Math.max(highest, box.maxY);
+                }
+                if (!Double.isFinite(highest)) return null;
+                double y = below.getY() + highest;
+                var body = new AABB(feet.x - 0.3, y + 0.001, feet.z - 0.3, feet.x + 0.3, y + 1.8, feet.z + 0.3);
+                return level.getBlockCollisions(null, body).iterator().hasNext() ? null : new Vec3(feet.x, y, feet.z);
             }
         }
         return null;

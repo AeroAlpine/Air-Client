@@ -23,7 +23,10 @@
     ],
     "client": [
       "pingplus.voicechat.client.VoicechatClient",
-      "com.coflnet.CoflModClient"
+      "com.coflnet.CoflModClient",
+      "com.coflnet.pathing.PathVisuals",
+      "com.coflnet.interactions.AirMapRecorder",
+      "com.coflnet.ahflipper.NpcFlipper"
     ],
     "main": [
       "pingplus.voicechat.Voicechat",

@@ -145,7 +145,9 @@ public final class VisibleGoal implements Goal, IGoalRenderPos {
             return false;
         }
         BlockPos floor = feet.below();
-        return !level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()
+        var state = level.getBlockState(floor);
+        return !baritone.pathing.movement.LeafClearance.isLeaves(state)
+                && !state.getCollisionShape(level, floor).isEmpty()
                 && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
                 && level.getBlockState(feet.above()).getCollisionShape(level, feet.above()).isEmpty();
     }

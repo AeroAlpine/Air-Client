@@ -30,14 +30,12 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 
 /**
- * Mines like the recordings: sneaking all the time, snapping the crosshair to a random spot on
- * the next block (not its centre), breaking it, a short pause, the next block. Out of reach:
- * a few sneaking steps on flat ground, a teleport down, an etherwarp up - jumping is avoided.
+ * Holds sneak while mining on the ground. The pathfinder owns walks between ore stands.
  * Recorded numbers this is tuned to: reach ~2.7 (max 4.7), ~300 ms between two blocks,
  * the next block mostly right next to the last one.
  */
 final class DwarvenMiner {
-    private enum State { SELECT, AIM, BREAK, PAUSE, WALK, BARITONE, WARP }
+    private enum State { SELECT, AIM, BREAK, PAUSE, BARITONE, WARP }
 
     private static final double REACH = 4.4;
     /**
@@ -60,23 +58,25 @@ final class DwarvenMiner {
     private int offTargetTicks;
     private final Map<BlockPos, Long> skip = new HashMap<>();
     private BlockPos standPos;
+    private BlockPos failedOre;
+    private final Map<BlockPos, Long> failedStands = new HashMap<>();
+    private BlockPos approachOre;
     private boolean sneakOwned;
-    private boolean forwardOwned;
     private long exhaustedSince;
     private long lastFrame;
     private float turnSpeed = 900f;
     private int broken;
     private long expectedMs = 2_000L;
     private boolean hasPriority;
-    private boolean anyTarget;
-    private BlockState anyTargetState;
-    private final Map<BlockPos, Integer> prioritySeen = new HashMap<>();
+    private BlockPos pendingReplacement;
+    private BlockPos deferredTitanium;
+    private BlockState selectedState;
+    private boolean breakIssued;
     private long lastHuntAt;
     private int brokenHere;
     private int roamAfter = 10;
     private final Map<BlockPos, Integer> huntTries = new HashMap<>();
     private int retries;
-    private BlockPos retryTarget;
     private net.minecraft.client.KeyMapping jiggleKey;
     private long jiggleUntil;
 
@@ -84,11 +84,15 @@ final class DwarvenMiner {
         this.wanted = wanted;
         this.priority = priority;
         this.hasPriority = priority.test(MiningBlock.TITANIUM);
-        prioritySeen.clear();
+        pendingReplacement = deferredTitanium = null;
+        selectedState = null;
+        breakIssued = false;
+        lastHuntAt = 0;
         huntTries.clear();
+        failedStands.clear();
         brokenHere = 0;
         roamAfter = 6 + ThreadLocalRandom.current().nextInt(9);
-        state = State.SELECT;
+        next(State.SELECT);
         target = null;
         exhaustedSince = 0;
         skip.clear();
@@ -112,7 +116,6 @@ final class DwarvenMiner {
         return switch (state) {
             case SELECT -> exhaustedSince > 0 ? "Looking for ore" : "Mining";
             case AIM, BREAK, PAUSE -> "Mining" + (target == null ? "" : " " + label(target));
-            case WALK -> "Stepping to ore";
             case BARITONE -> "Walking to ore";
             case WARP -> "Warping to ore";
         };
@@ -132,9 +135,8 @@ final class DwarvenMiner {
         }
         stopBreaking(mc);
         setSneak(mc, false);
-        setForward(mc, false);
         if (state == State.BARITONE) RouteWalker.stopBaritone();
-        state = State.SELECT;
+        next(State.SELECT);
         target = null;
         aimPoint = null;
     }
@@ -146,24 +148,50 @@ final class DwarvenMiner {
         if (player == null || mc.level == null) return;
         long now = System.currentTimeMillis();
         skip.values().removeIf(until -> until < now);
+        observeReplacement(mc.level);
         if (AotvAssist.isBusy()) {
             stopBreaking(mc);
             return;
         }
         if (state == State.WARP) {
-            if (now - stateAt > 400) next(State.SELECT);
+            if (now - stateAt <= 400) return;
+            if (standPos != null && approachOre != null && stillWanted(mc, approachOre)
+                    && (!player.onGround() || Math.abs(player.getY() - standHeight(mc.level, standPos)) > 0.1
+                    || !inReach(mc, player, player.getEyePosition(), approachOre))) {
+                walkToStand(mc, player, standPos);
+            } else {
+                next(State.SELECT);
+            }
             return;
         }
         if (state != State.BARITONE) {
-            setSneak(mc, true);
+            setSneak(mc, player.onGround());
             selectPickaxe(player);
+        }
+        if ((state == State.AIM || state == State.BREAK) && mc.level.getBlockState(target).getBlock() != selectedState.getBlock()) {
+            stopBreaking(mc);
+            if (!breakIssued) {
+                next(State.SELECT);
+                return;
+            }
+            deferredTitanium = null;
+            pendingReplacement = hasPriority && MiningBlock.of(selectedState) != MiningBlock.TITANIUM ? target : null;
+            observeReplacement(mc.level);
+            broken++;
+            brokenHere++;
+            lastHuntAt = 0;
+            retries = 0;
+            // a short stop before the next block (recorded: ~100-400 ms). A new block
+            // (Titanium right where the Mithril was) only breaks after a fresh click.
+            pauseUntil = now + 40 + ThreadLocalRandom.current().nextInt(110);
+            maybeJiggle(mc);
+            next(State.PAUSE);
+            return;
         }
         switch (state) {
             case SELECT -> select(mc, player, now);
             case AIM -> {
-                if (!stillWanted(mc, target)) {
-                    next(State.SELECT);
-                } else if (onTarget(mc) && aimError(player) < 25f) {
+                if (onTarget(mc) && aimError(player) < 25f) {
                     // the crosshair is on the block: start breaking, the camera keeps easing in
                     expectedMs = expectedBreakMs(MiningBlock.of(mc.level.getBlockState(target)));
                     next(State.BREAK);
@@ -173,19 +201,6 @@ final class DwarvenMiner {
                 }
             }
             case BREAK -> {
-                if (!stillWanted(mc, target)) {
-                    stopBreaking(mc);
-                    broken++;
-                    brokenHere++;
-                    anyTarget = false;
-                    retries = 0;
-                    // a short stop before the next block (recorded: ~100-400 ms). A new block
-                    // (Titanium right where the Mithril was) only breaks after a fresh click.
-                    pauseUntil = now + 40 + ThreadLocalRandom.current().nextInt(110);
-                    maybeJiggle(mc);
-                    next(State.PAUSE);
-                    return;
-                }
                 if (!onTarget(mc)) {
                     if (++offTargetTicks > 4) {
                         stopBreaking(mc);
@@ -196,6 +211,7 @@ final class DwarvenMiner {
                 offTargetTicks = 0;
                 BlockHitResult hit = (BlockHitResult) mc.hitResult;
                 if (mc.gameMode != null && mc.gameMode.continueDestroyBlock(hit.getBlockPos(), hit.getDirection())) {
+                    breakIssued = true;
                     player.swing(InteractionHand.MAIN_HAND);
                 }
                 if (now - stateAt > Math.max(1_200L, expectedMs * 2) || now - stateAt > BREAK_TIMEOUT_MS) {
@@ -208,12 +224,10 @@ final class DwarvenMiner {
                         CommissionBot.log("Block does not break, leaving it for now");
                         next(State.SELECT);
                     } else {
-                        // let go and mine another block first, then this one again
-                        prioritySeen.put(target, broken);
+                        // Retry existing titanium directly. Give slower non-priority blocks a short pause.
                         if (!first(MiningBlock.of(mc.level.getBlockState(target)))) {
                             skip.put(target, now + 2_500L);
                         }
-                        anyTarget = false;
                         pauseUntil = now + 200 + ThreadLocalRandom.current().nextInt(200);
                         next(State.PAUSE);
                     }
@@ -225,21 +239,25 @@ final class DwarvenMiner {
                     jiggleKey = null;
                 }
                 if (now >= pauseUntil && jiggleKey == null) {
-                    if (retryTarget != null && stillWanted(mc, retryTarget)) {
-                        target = retryTarget; // same block again, fresh click
-                        retryTarget = null;
-                        next(State.AIM);
-                    } else {
-                        retryTarget = null;
-                        next(State.SELECT);
-                    }
+                    next(State.SELECT);
                 }
             }
-            case WALK -> walk(mc, player, now);
             case BARITONE -> {
-                boolean near = standPos != null && player.position().distanceTo(Vec3.atBottomCenterOf(standPos)) < 1.3;
+                var bot = BaritoneAPI.getProvider().getPrimaryBaritone();
+                var path = bot.getPathingBehavior().getCurrent();
+                boolean levelStep = standPos != null && Math.abs(player.getY() - standHeight(mc.level, standPos)) < 0.05
+                        && !baritone.utils.PlayerMovementInput.miningHeightChange(bot.getPlayerContext(), path);
+                setSneak(mc, player.onGround() && levelStep);
+                boolean near = standPos != null && player.onGround()
+                        && Math.abs(player.getY() - standHeight(mc.level, standPos)) < 0.1
+                        && approachOre != null && inReach(mc, player, player.getEyePosition(), approachOre);
                 if (near || now - stateAt > 10_000L || (!pingplus.voicechat.client.FollowFeature.walkPathing()
                         && now - stateAt > 2_500L)) {
+                    if (!near && standPos != null) {
+                        if (!approachOre.equals(failedOre)) failedStands.clear();
+                        failedOre = approachOre;
+                        failedStands.put(standPos, now + 15_000);
+                    }
                     RouteWalker.stopBaritone();
                     next(State.SELECT);
                 }
@@ -297,6 +315,7 @@ final class DwarvenMiner {
     }
 
     private void next(State s) {
+        baritone.utils.PlayerMovementInput.miningApproach = s == State.BARITONE;
         state = s;
         stateAt = System.currentTimeMillis();
         offTargetTicks = 0;
@@ -305,10 +324,6 @@ final class DwarvenMiner {
     private boolean stillWanted(Minecraft mc, BlockPos pos) {
         if (pos == null) return false;
         BlockState state = mc.level.getBlockState(pos);
-        if (anyTarget) {
-            // the "other block" before Titanium: done once it changed (broken -> bedrock / air)
-            return state == anyTargetState;
-        }
         return want(MiningBlock.of(state));
     }
 
@@ -320,8 +335,46 @@ final class DwarvenMiner {
     private void select(Minecraft mc, LocalPlayer player, long now) {
         Vec3 eye = player.getEyePosition();
         Vec3 look = player.getViewVector(1f);
+        Object[] best = null;     // {pos, point, face, angle}
+        Object[] bestAny = null;   // any breakable block (for "another block first")
+        double bestScore = Double.MAX_VALUE, anyScore = Double.MAX_VALUE;
+        boolean needsOther = deferredTitanium != null;
+        BlockPos center = BlockPos.containing(eye);
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        int r = (int) Math.ceil(REACH);
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -r; dy <= r; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    at.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+                    BlockState state = mc.level.getBlockState(at);
+                    if (state.isAir() || skip.containsKey(at) || at.equals(deferredTitanium)) continue;
+                    MiningBlock kind = MiningBlock.of(state);
+                    boolean wantedHere = want(kind);
+                    boolean breakable = !state.is(net.minecraft.world.level.block.Blocks.BEDROCK)
+                            && state.getDestroySpeed(mc.level, at) >= 0 && !state.getCollisionShape(mc.level, at).isEmpty();
+                    if (!wantedHere && (!needsOther || !breakable || at.equals(player.blockPosition().below()))) continue;
+                    if (Vec3.atCenterOf(at).distanceTo(eye) > REACH + 0.9) continue;
+                    if (!closeEnough(player.position(), eye, at)) continue;
+                    BlockPos pos = at.immutable();
+                    Object[] aim = aimPoint(mc.level, player, eye, pos);
+                    if (aim == null) continue;
+                    Vec3 point = (Vec3) aim[0];
+                    double angle = Math.toDegrees(Math.acos(Math.clamp(point.subtract(eye).normalize().dot(look), -1, 1)));
+                    double score = angle + point.distanceTo(eye) * 3.0;
+                    Object[] cand = {pos, point, aim[1], angle};
+                    if (wantedHere) {
+                        double s = score - (first(kind) ? 1_000 : 0);
+                        if (s < bestScore) { bestScore = s; best = cand; }
+                    } else if (score < anyScore) {
+                        anyScore = score;
+                        bestAny = cand;
+                    }
+                }
+            }
+        }
+        boolean localPriority = best != null && first(MiningBlock.of(mc.level.getBlockState((BlockPos) best[0])));
         // Titanium (the priority block) somewhere around but out of reach: go there first
-        if (now - lastHuntAt > 1_000L) {
+        if (!localPriority && now - lastHuntAt > 1_000L) {
             lastHuntAt = now;
             BlockPos hunt = nearestPriority(mc, player);
             if (hunt != null && !inReach(mc, player, eye, hunt)) {
@@ -337,49 +390,13 @@ final class DwarvenMiner {
             }
         }
         // moved enough here: change platform now and then (up, down, to the next patch)
-        if (brokenHere >= roamAfter && moveToOre(mc, player, null, true)) {
+        if (!localPriority
+                && !needsOther && brokenHere >= roamAfter && moveToOre(mc, player, null, true)) {
             brokenHere = 0;
             roamAfter = 6 + ThreadLocalRandom.current().nextInt(9);
             return;
         }
-        Object[] best = null;     // {pos, point, face, angle}
-        Object[] bestOther = null; // best wanted block that is not the priority one
-        Object[] bestAny = null;   // any breakable block (for "another block first")
-        double bestScore = Double.MAX_VALUE, otherScore = Double.MAX_VALUE, anyScore = Double.MAX_VALUE;
-        BlockPos center = BlockPos.containing(eye);
-        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-        int r = (int) Math.ceil(REACH);
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -r; dy <= r; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    at.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
-                    BlockState state = mc.level.getBlockState(at);
-                    if (state.isAir() || skip.containsKey(at)) continue;
-                    MiningBlock kind = MiningBlock.of(state);
-                    boolean wantedHere = want(kind);
-                    boolean breakable = !state.is(net.minecraft.world.level.block.Blocks.BEDROCK)
-                            && state.getDestroySpeed(mc.level, at) >= 0 && !state.getCollisionShape(mc.level, at).isEmpty();
-                    if (!wantedHere && !breakable) continue;
-                    if (Vec3.atCenterOf(at).distanceTo(eye) > REACH + 0.9) continue;
-                    if (!closeEnough(player.position(), eye, at)) continue;
-                    BlockPos pos = at.immutable();
-                    Object[] aim = aimPoint(mc.level, player, eye, pos);
-                    if (aim == null) continue;
-                    Vec3 point = (Vec3) aim[0];
-                    double angle = Math.toDegrees(Math.acos(Math.clamp(point.subtract(eye).normalize().dot(look), -1, 1)));
-                    double score = angle + point.distanceTo(eye) * 3.0;
-                    Object[] cand = {pos, point, aim[1], angle};
-                    if (wantedHere) {
-                        double s = score - (first(kind) ? 1_000 : 0);
-                        if (s < bestScore) { bestScore = s; best = cand; }
-                        if (!first(kind) && score < otherScore) { otherScore = score; bestOther = cand; }
-                    } else if (score < anyScore) {
-                        anyScore = score;
-                        bestAny = cand;
-                    }
-                }
-            }
-        }
+        if (best == null && needsOther) best = bestAny;
         if (best == null) {
             if (now - stateAt < 150) return; // do not rescan the whole area every tick
             stateAt = now;
@@ -389,22 +406,9 @@ final class DwarvenMiner {
             return;
         }
         exhaustedSince = 0;
-        anyTarget = false;
-        BlockPos pos = (BlockPos) best[0];
-        if (first(MiningBlock.of(mc.level.getBlockState(pos)))) {
-            // Titanium only breaks after another block was mined since it showed up
-            Integer seenAt = prioritySeen.putIfAbsent(pos, broken);
-            if (seenAt == null || seenAt >= broken) {
-                Object[] other = bestOther != null ? bestOther : bestAny;
-                if (other != null) {
-                    anyTarget = bestOther == null;
-                    if (anyTarget) anyTargetState = mc.level.getBlockState((BlockPos) other[0]);
-                    best = other;
-                    CommissionBot.log("Another block first, then the " + label(pos));
-                }
-            }
-        }
         target = (BlockPos) best[0];
+        selectedState = mc.level.getBlockState(target);
+        breakIssued = false;
         aimPoint = (Vec3) best[1];
         face = (Direction) best[2];
         // fast for small turns, calmer for big ones (a big snap looks wrong)
@@ -422,6 +426,16 @@ final class DwarvenMiner {
         return kind != null && wanted.test(kind);
     }
 
+    private void observeReplacement(Level level) {
+        if (deferredTitanium != null && MiningBlock.of(level.getBlockState(deferredTitanium)) != MiningBlock.TITANIUM)
+            deferredTitanium = null;
+        if (pendingReplacement == null) return;
+        var replacement = level.getBlockState(pendingReplacement);
+        if (replacement.isAir() || replacement.is(net.minecraft.world.level.block.Blocks.BEDROCK)) return;
+        if (MiningBlock.of(replacement) == MiningBlock.TITANIUM) deferredTitanium = pendingReplacement;
+        pendingReplacement = null;
+    }
+
     private boolean first(MiningBlock kind) {
         return kind != null && priority.test(kind);
     }
@@ -436,28 +450,29 @@ final class DwarvenMiner {
     /** A random point on a visible face of {@code pos} the eye can hit, with its face; null if none. */
     private static Object[] aimPoint(Level level, LocalPlayer player, Vec3 eye, BlockPos pos) {
         Vec3 c = Vec3.atCenterOf(pos);
-        ThreadLocalRandom rnd = ThreadLocalRandom.current();
         Object[] best = null;
         double bestDist = Double.MAX_VALUE;
-        for (Direction d : Direction.values()) {
-            Vec3 n = new Vec3(d.getStepX(), d.getStepY(), d.getStepZ());
-            Vec3 faceCenter = c.add(n.scale(0.5));
-            if (n.dot(eye.subtract(faceCenter)) <= 0) continue; // face looks away from us
-            BlockState neighbour = level.getBlockState(pos.relative(d));
-            if (neighbour.canOcclude()) continue;
-            double u = (rnd.nextDouble() - 0.5) * 0.6, v = (rnd.nextDouble() - 0.5) * 0.6;
-            Vec3 point = switch (d.getAxis()) {
-                case X -> faceCenter.add(0, u, v);
-                case Y -> faceCenter.add(u, 0, v);
-                case Z -> faceCenter.add(u, v, 0);
-            };
-            double dist = point.distanceTo(eye);
-            if (dist > REACH || dist >= bestDist) continue;
-            BlockHitResult hit = level.clip(new ClipContext(eye, point.add(point.subtract(eye).normalize().scale(0.05)),
-                    ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-            if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(pos)) continue;
-            best = new Object[]{point, hit.getDirection()};
-            bestDist = dist;
+        for (Direction side : Direction.values()) {
+            Vec3 normal = new Vec3(side.getStepX(), side.getStepY(), side.getStepZ());
+            Vec3 middle = c.add(normal.scale(0.5));
+            if (normal.dot(eye.subtract(middle)) <= 0 || level.getBlockState(pos.relative(side)).canOcclude()) continue;
+            for (int sample = 0; sample < 5; sample++) {
+                double u = sample == 0 ? 0 : (sample <= 2 ? -0.28 : 0.28);
+                double v = sample == 0 ? 0 : (sample % 2 == 0 ? -0.28 : 0.28);
+                Vec3 point = switch (side.getAxis()) {
+                    case X -> middle.add(0, u, v);
+                    case Y -> middle.add(u, 0, v);
+                    case Z -> middle.add(u, v, 0);
+                };
+                double distance = point.distanceTo(eye);
+                if (distance > REACH || distance >= bestDist) continue;
+                var hit = level.clip(new ClipContext(eye, point.subtract(normal.scale(0.01)),
+                        ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(pos)) continue;
+                best = new Object[]{point, hit.getDirection()};
+                bestDist = distance;
+                break;
+            }
         }
         return best;
     }
@@ -482,7 +497,7 @@ final class DwarvenMiner {
                     for (int dz = -SCAN; dz <= SCAN; dz++) {
                         at.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
                         MiningBlock kind = MiningBlock.of(level.getBlockState(at));
-                        if (!want(kind) || skip.containsKey(at) || !exposed(level, at)) continue;
+                        if (!want(kind) || skip.containsKey(at) || at.equals(deferredTitanium) || !exposed(level, at)) continue;
                         if (elsewhere && Math.abs(dx) <= 3 && Math.abs(dz) <= 3 && Math.abs(dy) <= 2) continue;
                         found.add(at.immutable());
                     }
@@ -518,20 +533,20 @@ final class DwarvenMiner {
             return forced == null;
         }
         standPos = stand;
+        approachOre = ore;
         brokenHere = 0;
-        double dy = stand.getY() - player.getY();
-        double flat = Math.hypot(stand.getX() + 0.5 - player.getX(), stand.getZ() + 0.5 - player.getZ());
-        if (dy >= 0.6 && tryEtherwarp(mc, player, stand)) return true;   // up: etherwarp, no jumping
-        if (dy <= -1.5 && tryTeleportDown(mc, player, stand)) return true; // down: teleport
-        if (Math.abs(dy) < 0.6 && flat <= 8) {
-            next(State.WALK); // same height: sneaking steps
-            return true;
-        }
-        // a step down (sneaking never steps off an edge) or no warp possible: the pathfinder walks
-        setSneak(mc, false);
-        pingplus.voicechat.client.FollowFeature.walkTo(stand, 0);
-        next(State.BARITONE);
+        double dy = standHeight(mc.level, stand) - player.getY();
+        setSneak(mc, player.onGround() && Math.abs(dy) < 0.05);
+        if (dy >= 0.6 && tryEtherwarp(mc, player, stand)) return true;
+        if ((dy <= -1.5 || dy >= 0.6) && tryTeleport(mc, player, stand)) return true;
+        walkToStand(mc, player, stand);
         return true;
+    }
+
+    private void walkToStand(Minecraft mc, LocalPlayer player, BlockPos stand) {
+        setSneak(mc, player.onGround() && Math.abs(player.getY() - standHeight(mc.level, stand)) < 0.05);
+        pingplus.voicechat.client.FollowFeature.walkCommissionTo(stand, 0, false);
+        next(State.BARITONE);
     }
 
     /** The nearest exposed priority block (Titanium) within 20 blocks, or null. */
@@ -546,7 +561,7 @@ final class DwarvenMiner {
                 for (int dz = -20; dz <= 20; dz++) {
                     at.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
                     if (!first(MiningBlock.of(mc.level.getBlockState(at))) || skip.containsKey(at)
-                            || !exposed(mc.level, at)) continue;
+                            || at.equals(deferredTitanium) || !exposed(mc.level, at)) continue;
                     double d = dx * dx + dz * dz + dy * dy * 2.0;
                     if (d < bestDist) {
                         bestDist = d;
@@ -564,21 +579,19 @@ final class DwarvenMiner {
     }
 
     /** A spot to stand on (solid below, two free blocks) from where the ore is in reach and visible. */
-    private static BlockPos standFor(Level level, BlockPos ore, LocalPlayer player) {
+    private BlockPos standFor(Level level, BlockPos ore, LocalPlayer player) {
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        failedStands.values().removeIf(until -> until < System.currentTimeMillis());
         for (int dx = -3; dx <= 3; dx++) {
             for (int dy = -4; dy <= 2; dy++) {
                 for (int dz = -3; dz <= 3; dz++) {
                     at.set(ore.getX() + dx, ore.getY() + dy, ore.getZ() + dz);
-                    if (!standable(level, at)) continue;
-                    Vec3 eye = Vec3.atBottomCenterOf(at).add(0, 1.62, 0);
-                    if (eye.distanceTo(Vec3.atCenterOf(ore)) > REACH - 0.3) continue;
-                    if (!closeEnough(Vec3.atBottomCenterOf(at), eye, ore)) continue;
-                    BlockHitResult hit = level.clip(new ClipContext(eye, Vec3.atCenterOf(ore),
-                            ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-                    if (hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(ore)) continue;
+                    if (ore.equals(failedOre) && failedStands.containsKey(at) || at.below().equals(ore) || !standable(level, at)) continue;
+                    Vec3 feet = new Vec3(at.getX() + 0.5, standHeight(level, at), at.getZ() + 0.5);
+                    Vec3 eye = feet.add(0, player.getEyeHeight(net.minecraft.world.entity.Pose.CROUCHING), 0);
+                    if (!closeEnough(feet, eye, ore) || aimPoint(level, player, eye, ore) == null) continue;
                     // the way there counts most; standing right next to the ore is a little better
                     double flat = Math.hypot(at.getX() - ore.getX(), at.getZ() - ore.getZ());
                     double score = Vec3.atBottomCenterOf(at).distanceTo(player.position()) + flat * 0.5;
@@ -626,59 +639,29 @@ final class DwarvenMiner {
         return ok;
     }
 
-    /** Down: look at the spot below and teleport (a plain teleport, so no sneaking). */
-    private boolean tryTeleportDown(Minecraft mc, LocalPlayer player, BlockPos stand) {
+    /** Plain teleport to the ore stand with the standing eye height. */
+    private boolean tryTeleport(Minecraft mc, LocalPlayer player, BlockPos stand) {
         int reach = AotvAssist.teleportReach(player);
         if (reach <= 0) return false;
-        Vec3 eye = player.getEyePosition();
-        Vec3 landing = Vec3.atBottomCenterOf(stand);
-        Vec3 dir = null;
-        // aim a bit above the floor of the spot; try a few heights for the one that lands there
-        for (double lift : new double[]{1.2, 0.8, 1.6, 0.4}) {
-            Vec3 d = landing.add(0, lift, 0).subtract(eye).normalize();
-            Vec3 land = WarpPlanner.simulateTeleport(mc.level, eye, d, reach);
-            if (land != null && Math.hypot(land.x - landing.x, land.z - landing.z) <= 2.0
-                    && Math.abs(land.y - landing.y) <= 1.5) {
-                dir = d;
-                landing = land;
-                break;
-            }
-        }
-        if (dir == null) return false;
+        Vec3 eye = player.position().add(0, player.getEyeHeight(net.minecraft.world.entity.Pose.STANDING), 0);
+        Vec3 landing = new Vec3(stand.getX() + 0.5, standHeight(mc.level, stand), stand.getZ() + 0.5);
+        Vec3 dir = landing.add(0, 1.2, 0).subtract(eye).normalize();
+        var hop = WarpPlanner.fitTeleport(mc.level, eye, landing, dir, reach);
+        if (hop == null) return false;
         stopBreaking(mc);
-        setSneak(mc, false); // sneaking would turn it into an etherwarp
-        boolean ok = AotvAssist.execute(List.of(new WarpPlanner.Hop(WarpPlanner.Kind.TELEPORT,
-                eye.add(dir.scale(4)), landing, false, dir)));
+        setSneak(mc, false);
+        boolean ok = AotvAssist.execute(List.of(hop));
         if (ok) {
-            CommissionBot.log("Teleport down " + Math.round(player.getY() - stand.getY()) + " blocks");
+            CommissionBot.log("Teleport to ore stand " + stand.toShortString());
             next(State.WARP);
         }
         return ok;
     }
 
-    /** A few sneaking steps on flat ground (sneaking never falls off an edge). */
-    private void walk(Minecraft mc, LocalPlayer player, long now) {
-        if (standPos == null) {
-            next(State.SELECT);
-            return;
-        }
-        Vec3 goal = Vec3.atBottomCenterOf(standPos);
-        double flat = Math.hypot(goal.x - player.getX(), goal.z - player.getZ());
-        if (flat < 0.6 || now - stateAt > 4_000L || (player.horizontalCollision && now - stateAt > 1_200L)) {
-            setForward(mc, false);
-            if (flat >= 0.6 && player.horizontalCollision) {
-                // a step in the way: let the pathfinder walk it
-                setSneak(mc, false);
-                pingplus.voicechat.client.FollowFeature.walkTo(standPos, 0);
-                next(State.BARITONE);
-                return;
-            }
-            next(State.SELECT);
-            return;
-        }
-        float yaw = (float) (Math.toDegrees(Math.atan2(goal.z - player.getZ(), goal.x - player.getX())) - 90.0);
-        aimPoint = player.getEyePosition().add(Vec3.directionFromRotation(28f, yaw).scale(4));
-        setForward(mc, Math.abs(net.minecraft.util.Mth.wrapDegrees(yaw - player.getYRot())) < 35f);
+    private static double standHeight(Level level, BlockPos stand) {
+        BlockPos floor = stand.below();
+        var shape = level.getBlockState(floor).getCollisionShape(level, floor);
+        return shape.isEmpty() ? stand.getY() : floor.getY() + shape.max(Direction.Axis.Y);
     }
 
     // ------------------------------------------------------------------ camera, keys, tools
@@ -692,7 +675,7 @@ final class DwarvenMiner {
         if (player == null || aimPoint == null || mc.gui.screen() != null || AotvAssist.isBusy()
                 || state == State.BARITONE || state == State.WARP) return;
         float[] rot = rotationTo(player, aimPoint);
-        float speed = state == State.WALK ? 360f : turnSpeed;
+        float speed = turnSpeed;
         player.setYRot(AimSmoothing.step(player.getYRot(), rot[0], speed, dt, 9.0));
         player.setXRot(Math.clamp(AimSmoothing.step(player.getXRot(), rot[1], speed, dt, 9.0), -90f, 90f));
     }
@@ -719,21 +702,11 @@ final class DwarvenMiner {
 
     private void setSneak(Minecraft mc, boolean on) {
         if (on) {
-            mc.options.keyShift.setDown(true);
+            com.coflnet.pathing.SneakControl.hold("miner");
             sneakOwned = true;
         } else if (sneakOwned) {
-            mc.options.keyShift.setDown(false);
+            com.coflnet.pathing.SneakControl.releaseImmediately("miner");
             sneakOwned = false;
-        }
-    }
-
-    private void setForward(Minecraft mc, boolean on) {
-        if (on) {
-            mc.options.keyUp.setDown(true);
-            forwardOwned = true;
-        } else if (forwardOwned) {
-            mc.options.keyUp.setDown(false);
-            forwardOwned = false;
         }
     }
 

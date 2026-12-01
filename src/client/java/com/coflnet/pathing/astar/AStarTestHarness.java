@@ -49,7 +49,9 @@ public final class AStarTestHarness {
      * rebuilt 1:1 from recordings (8: kill every recorded wolf, 9: reach a random recorded spot).
      */
     private static final int FIRST_AUTO_LEVEL = 5;
-    private static final int LAST_AUTO_LEVEL = 11;
+    private static final int LAST_AUTO_LEVEL = 13;
+    /** Level 12 (speed course) is built here, away from the other courses. */
+    private static final BlockPos SPEED_COURSE_BASE = new BlockPos(1809, 100, 90);
     /** Seed and level of the run in progress (auto batch or /airtest bot). */
     private static long runSeed;
     private static int runLevel;
@@ -74,6 +76,10 @@ public final class AStarTestHarness {
     private static boolean playOnly;
     /** Levels 10+: done only when standing on exactly the goal block (for a moment). */
     private static boolean exactGoal;
+    /** Level 13: route points (the course's checkpoints) walked one after the other. */
+    private static java.util.List<BlockPos> legs;
+    private static int legIndex;
+    private static int courseFalls;
     private static int standTicks;
     private static int goalRetries;
     /** False while the server thread still places a recorded map. */
@@ -466,6 +472,7 @@ public final class AStarTestHarness {
         humanSeconds = human;
         killRun = false;
         exactGoal = false;
+        legs = null;
         standTicks = 0;
         goalRetries = 0;
         mobsAlive = -1;
@@ -486,6 +493,12 @@ public final class AStarTestHarness {
         if (level <= 7) {
             startPlacedLevel(seed, level);
             return true;
+        }
+        if (level == 12) {
+            return startSpeedCourse(seed);
+        }
+        if (level == 13) {
+            return startBigCourse(seed);
         }
         return startRebuiltLevel(seed, level);
     }
@@ -550,6 +563,9 @@ public final class AStarTestHarness {
         // levels 10+ (parkour recorded with SkyBlock movement): from the recorded start to its end
         boolean toEnd = level >= 10;
         rec.fillGround = level == 8 || level == 9;
+        // Recordings can overlap at their original coordinates. Keep parkour replays apart.
+        BlockPos offset = toEnd ? new BlockPos(4000 - rec.minX, 0, 4000 + level * 512 - rec.minZ) : BlockPos.ZERO;
+        Vec3 start = rec.start.add(offset.getX(), offset.getY(), offset.getZ());
         RecordedLevel.Point goal = kill ? null
                 : toEnd ? new RecordedLevel.Point(rec.durationSeconds, rec.end.x, rec.end.y, rec.end.z)
                 : rec.randomGoal(seed, 20.0);
@@ -567,7 +583,7 @@ public final class AStarTestHarness {
         worldReady = false;
         server.execute(() -> {
             net.minecraft.server.level.ServerLevel world = server.overworld();
-            rec.build(world);
+            rec.build(world, offset);
             if (kill) {
                 // keep every wolf loaded, also the ones far from the player
                 server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(),
@@ -594,17 +610,17 @@ public final class AStarTestHarness {
             command("item replace entity @s hotbar.0 with minecraft:diamond_sword");
         }
         // looking the way the player looked at the start (on a 1-wide course the first ticks count)
-        command(String.format(java.util.Locale.ROOT, "tp @s %.2f %.2f %.2f %.1f %.1f", rec.start.x, rec.start.y, rec.start.z,
+        command(String.format(java.util.Locale.ROOT, "tp @s %.2f %.2f %.2f %.1f %.1f", start.x, start.y, start.z,
                 rec.startYaw, rec.startPitch));
-        expectedStart = rec.start;
-        target = kill ? null : toEnd ? rec.landingSpot() : BlockPos.containing(goal.x(), goal.y(), goal.z());
+        expectedStart = start;
+        target = kill ? null : toEnd ? rec.landingSpot().offset(offset) : BlockPos.containing(goal.x(), goal.y(), goal.z());
         exactGoal = toEnd;
         openLog("auto-bot-" + seed + "-" + level + "-" + LocalDateTime.now().format(STAMP) + ".jsonl",
                 seed, level, null);
         header("{\"seed\":" + seed + ",\"level\":" + level
                 + (kill ? ",\"task\":\"kill\",\"mobs\":" + wolves
                         : ",\"goal\":[" + target.getX() + "," + target.getY() + "," + target.getZ() + "]")
-                + ",\"start\":[" + rec.start.x + "," + rec.start.y + "," + rec.start.z
+                + ",\"start\":[" + start.x + "," + start.y + "," + start.z
                 + "],\"humanSeconds\":" + (Double.isNaN(humanSeconds) ? "null" : String.valueOf(humanSeconds))
                 + ",\"speedAmp\":" + speedAmp + ",\"blocks\":" + rec.positions.length
                 + ",\"exactStates\":" + rec.exactStates + "}");
@@ -613,6 +629,110 @@ public final class AStarTestHarness {
                 + (kill ? " - kill " + wolves + " wolves"
                         : String.format(java.util.Locale.ROOT, " - goal %d %d %d (you: %.1fs)",
                                 target.getX(), target.getY(), target.getZ(), humanSeconds)));
+        return true;
+    }
+
+    /**
+     * Level 12: the generated speed course ({@link SpeedCourse}) - corners, a zig-zag, gaps and a
+     * dead end on a 1-wide path with open edges, run with the profile's speed (the evolution checks
+     * it at several speeds). Done = standing on the last block.
+     */
+    private static boolean startSpeedCourse(long seed) {
+        Minecraft mc = Minecraft.getInstance();
+        net.minecraft.server.MinecraftServer server = mc.getSingleplayerServer();
+        if (server == null) {
+            say("Level 12 needs a singleplayer world");
+            return false;
+        }
+        SpeedCourse course = SpeedCourse.generate(seed);
+        BlockPos o = SPEED_COURSE_BASE;
+        setRun(seed, 12, o.getY() - 6.0, 60_000L, Double.NaN);
+        worldReady = false;
+        server.execute(() -> {
+            net.minecraft.server.level.ServerLevel world = server.overworld();
+            net.minecraft.world.level.block.state.BlockState air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+            net.minecraft.world.level.block.state.BlockState stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+            BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+            for (int x = -3; x <= 95; x++) {
+                for (int z = -28; z <= 28; z++) {
+                    for (int y = o.getY() - 5; y <= o.getY() + 12; y++) {
+                        at.set(o.getX() + x, y, o.getZ() + z);
+                        if (!world.getBlockState(at).isAir()) world.setBlock(at, air, 2);
+                    }
+                }
+            }
+            for (int[] c : course.floor()) {
+                world.setBlock(new BlockPos(o.getX() + c[0], o.getY() - 1, o.getZ() + c[1]), stone, 2);
+            }
+            RecordedLevel.removeMobs(world);
+            worldReady = true;
+        });
+        command("difficulty peaceful");
+        command("effect clear @s");
+        int speedAmp = com.coflnet.pathing.sim.SimJobs.profileSpeed();
+        int jumpAmp = com.coflnet.pathing.sim.SimJobs.profileJump();
+        if (speedAmp >= 0) command("effect give @s minecraft:speed 1000000 " + speedAmp + " true");
+        if (jumpAmp >= 0) command("effect give @s minecraft:jump_boost 1000000 " + jumpAmp + " true");
+        command(String.format(java.util.Locale.ROOT, "tp @s %.2f %d %.2f -90 10", o.getX() + 0.5, o.getY(), o.getZ() + 0.5));
+        expectedStart = new Vec3(o.getX() + 0.5, o.getY(), o.getZ() + 0.5);
+        target = new BlockPos(o.getX() + course.goal()[0], o.getY(), o.getZ() + course.goal()[1]);
+        exactGoal = true;
+        openLog("auto-bot-" + seed + "-12-" + LocalDateTime.now().format(STAMP) + ".jsonl", seed, 12, null);
+        header("{\"seed\":" + seed + ",\"level\":12,\"goal\":[" + target.getX() + "," + target.getY() + ","
+                + target.getZ() + "],\"speedAmp\":" + speedAmp + ",\"jumpAmp\":" + jumpAmp
+                + ",\"gaps\":" + course.gaps() + "}");
+        beginRun(60);
+        say("Auto " + seed + "/12 speed course (speed " + speedAmp + ", gaps " + course.gaps() + ")");
+        return true;
+    }
+
+    /**
+     * Level 13: the big steering course the player ran ({@link BigCourse}), variant = 1 + seed % 5,
+     * with the profile's speed and jump. Done = on the gold finish; falling off = failed.
+     */
+    private static boolean startBigCourse(long seed) {
+        Minecraft mc = Minecraft.getInstance();
+        net.minecraft.server.MinecraftServer server = mc.getSingleplayerServer();
+        if (server == null) return false;
+        int variant = 1 + (int) Math.floorMod(seed, 5L);
+        BigCourse course = BigCourse.generate(variant);
+        BlockPos o = new BlockPos(5000 + 600 * variant, 150, 1000);
+        int minY = 0;
+        for (BigCourse.Cell c : course.cells) minY = Math.min(minY, c.y());
+        setRun(seed, 13, o.getY() + minY - 6.0, 240_000L, Double.NaN);
+        worldReady = false;
+        server.execute(() -> {
+            net.minecraft.server.level.ServerLevel world = server.overworld();
+            for (BigCourse.Cell c : course.cells) {
+                world.setBlock(o.offset(c.x(), c.y(), c.z()), CoursePlay.stateOf(c), 2);
+            }
+            RecordedLevel.removeMobs(world);
+            worldReady = true;
+        });
+        command("difficulty peaceful");
+        command("effect clear @s");
+        int speedAmp = com.coflnet.pathing.sim.SimJobs.profileSpeed();
+        int jumpAmp = com.coflnet.pathing.sim.SimJobs.profileJump();
+        if (speedAmp >= 0) command("effect give @s minecraft:speed 1000000 " + speedAmp + " true");
+        if (jumpAmp >= 0) command("effect give @s minecraft:jump_boost 1000000 " + jumpAmp + " true");
+        command("effect give @s minecraft:resistance 1000000 255 true");
+        command(String.format(java.util.Locale.ROOT, "tp @s %.2f %d %.2f -90 15", o.getX() + 0.5, o.getY(), o.getZ() + 0.5));
+        expectedStart = new Vec3(o.getX() + 0.5, o.getY(), o.getZ() + 0.5);
+        target = new BlockPos(o.getX() + course.finishX, o.getY() + course.finishY, o.getZ() + course.finishZ);
+        exactGoal = false;
+        legs = new java.util.ArrayList<>();
+        for (int i = 1; i < course.checkpoints.size(); i++) {
+            BigCourse.Checkpoint k = course.checkpoints.get(i);
+            legs.add(new BlockPos(o.getX() + k.x(), o.getY() + k.y(), o.getZ() + k.z()));
+        }
+        legs.add(target);
+        legIndex = 0;
+        courseFalls = 0;
+        openLog("auto-bot-" + seed + "-13-" + LocalDateTime.now().format(STAMP) + ".jsonl", seed, 13, null);
+        header("{\"seed\":" + seed + ",\"level\":13,\"variant\":" + variant + ",\"goal\":[" + target.getX() + ","
+                + target.getY() + "," + target.getZ() + "],\"speedAmp\":" + speedAmp + "}");
+        beginRun(60);
+        say("Auto " + seed + "/13 big course variant " + variant);
         return true;
     }
 
@@ -701,7 +821,7 @@ public final class AStarTestHarness {
                 player.getInventory().setSelectedSlot(0); // the sword
                 pingplus.voicechat.client.FollowFeature.borrow(java.util.List.of("wolf"));
             } else {
-                pingplus.voicechat.client.FollowFeature.walkTo(target, exactGoal ? 0 : 1, false);
+                pingplus.voicechat.client.FollowFeature.walkTo(legs != null ? legs.get(0) : target, exactGoal ? 0 : 1, false);
             }
             // the run's time starts now (waiting for chunks in turbo used up simulated time)
             startedAt = com.coflnet.pathing.sim.SimClock.millis();
@@ -752,7 +872,20 @@ public final class AStarTestHarness {
             status = "wolves left " + mobsAlive + (approaching ? ", walking to the next wolf"
                     : pingplus.voicechat.client.KillAuraFeature.hasTarget() ? ", fighting" : ", searching");
         } else {
+            if (legs != null) {
+                // the course's checkpoints as route points (like the map in the real game): the
+                // next one ~3 blocks before we reach this one - the walk goes on without a stop
+                BlockPos leg = legs.get(legIndex);
+                while (legIndex < legs.size() - 1 && player.position().distanceTo(Vec3.atBottomCenterOf(leg)) < 3.0) {
+                    legIndex++;
+                    leg = legs.get(legIndex);
+                }
+                pingplus.voicechat.client.FollowFeature.walkTo(leg, 1, false);
+            }
             result = pingplus.voicechat.client.FollowFeature.walkResult();
+            if (legs != null && legIndex < legs.size() - 1 && result == PathEngine.Result.ARRIVED) {
+                result = PathEngine.Result.RUNNING;
+            }
             if (exactGoal) {
                 // jump up and stand on the very spot (the pillar top), not next to it
                 boolean onSpot = player.onGround() && player.blockPosition().equals(target);
@@ -768,6 +901,22 @@ public final class AStarTestHarness {
                 }
             }
             status = pingplus.voicechat.client.FollowFeature.walkStatus();
+        }
+        if (legs != null && player.position().y < fallY && courseFalls == 0) {
+            // big course: one fall is allowed (like the player's runs) - back to the last
+            // checkpoint and on; a second fall fails the run
+            courseFalls++;
+            BlockPos back = legIndex > 0 ? legs.get(legIndex - 1) : BlockPos.containing(expectedStart);
+            command(String.format(java.util.Locale.ROOT, "tp @s %.2f %d %.2f", back.getX() + 0.5, back.getY(), back.getZ() + 0.5));
+            pingplus.voicechat.client.FollowFeature.stopWalking();
+            say("Course fall " + courseFalls + " - back to the checkpoint");
+            result = PathEngine.Result.RUNNING;
+            status = "fell once, back at checkpoint";
+            write(player, result, status);
+            return;
+        }
+        if (result == PathEngine.Result.ARRIVED && legs != null) {
+            status = "Arrived falls=" + courseFalls;
         }
         if (player.position().y < fallY || player.isDeadOrDying()) {
             result = PathEngine.Result.FAILED;
@@ -871,13 +1020,29 @@ public final class AStarTestHarness {
             Vec3 v = player.getDeltaMovement();
             String line = String.format(java.util.Locale.ROOT,
                     "{\"t\":%d,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"vx\":%.3f,\"vy\":%.3f,\"vz\":%.3f,"
-                            + "\"yaw\":%.1f,\"pitch\":%.1f,\"ground\":%s,\"status\":\"%s\",\"result\":\"%s\"}%n",
+                            + "\"yaw\":%.1f,\"pitch\":%.1f,\"ground\":%s,\"status\":\"%s\",\"result\":\"%s\",\"move\":\"%s\"}%n",
                     ticks, pos.x, pos.y, pos.z, v.x, v.y, v.z,
                     player.getYRot(), player.getXRot(), player.onGround(),
-                    status.replace("\"", "'"), result);
+                    status.replace("\"", "'"), result, currentMove());
             out.write(line);
             out.flush();
         } catch (IOException ignored) {
+        }
+    }
+
+    /** The Baritone movement running now, e.g. "Traverse 12,100,4->13,100,4" (for the run logs). */
+    private static String currentMove() {
+        try {
+            baritone.api.pathing.path.IPathExecutor ex = baritone.api.BaritoneAPI.getProvider().getPrimaryBaritone()
+                    .getPathingBehavior().getCurrent();
+            if (ex == null) return "";
+            int i = ex.getPosition();
+            if (i < 0 || i >= ex.getPath().movements().size()) return "";
+            baritone.api.pathing.movement.IMovement m = ex.getPath().movements().get(i);
+            return m.getClass().getSimpleName().replace("Movement", "") + " " + m.getSrc().x + "," + m.getSrc().y + ","
+                    + m.getSrc().z + "->" + m.getDest().x + "," + m.getDest().y + "," + m.getDest().z;
+        } catch (RuntimeException e) {
+            return "";
         }
     }
 

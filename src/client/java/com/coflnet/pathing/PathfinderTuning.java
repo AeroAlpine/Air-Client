@@ -57,14 +57,14 @@ public final class PathfinderTuning {
         s.pathSmoothing.value = !hard;
         s.costHeuristic.value = config.costHeuristic;
         s.movementTimeoutTicks.value = config.movementTimeoutTicks;
-        // Same human ceiling for Baritone's silent (server) rotation: the path recorder showed
-        // up to 95 deg jumps in one tick, which is what looked like spinning / instant turns.
         s.maxYawChangePerTick.value = (float) Math.clamp(config.maxTurnPerTick,
-                2.0, TurnProfile.HUMAN_MAX_DEG_PER_TICK);
+                2.0, baritone.api.Settings.MAX_WALK_TURN_PER_TICK);
         s.failureTimeoutMS.value = config.failureTimeoutMs;
         s.planAheadFailureTimeoutMS.value = Math.max(config.failureTimeoutMs, 4000L);
         // Keep a gap to edges / walls when there is room (patched Baritone, EdgeSafety).
         s.edgeSafetyCost.value = config.edgeSafetyCost;
+        // SkyBlock: a 10-block drop costs a few hearts at most (the player's courses drop 7-10)
+        s.maxFallHeightNoWater.value = 12;
         s.wallSafetyCost.value = config.wallSafetyCost;
         // Mob avoidance puts a cost sphere around every mob on each path calculation:
         // slow in mob-heavy SkyBlock areas and it even made the target mob expensive.

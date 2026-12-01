@@ -18,6 +18,7 @@ import com.coflnet.ahflipper.AhFireSaleSkinScreen;
 import com.coflnet.ahflipper.AhFireSaleSkinTracker;
 import com.coflnet.ahflipper.AhInvestmentScreen;
 import com.coflnet.ahflipper.AhInvestmentTracker;
+import com.coflnet.ahflipper.NpcFlipper;
 import com.coflnet.flipper.FlipperMod;
 import com.coflnet.flipper.trading.ScreenUtil;
 import com.coflnet.lowballing.LowballingMod;
@@ -430,6 +431,7 @@ public final class  ClickGuiScreen extends Screen {
         keyButton(keys, "Investment GUI", AhFlipperMod.investKey());
         keyButton(keys, "Fire Sale GUI", AhFlipperMod.fireSaleKey());
         keyButton(keys, "Bazaar Flipper", FlipperMod.toggleKey());
+        keyButton(keys, "NPC Flipper", NpcFlipper.toggleKey());
         keyButton(keys, "Lowballing", LowballingMod.toggleKey());
         add(keys, new Button(0,0,panelWidth-20,18,Component.literal("Reset keys"),b->{resetKeys();rebuildWidgets();},supplier->supplier.get()) {
             @Override protected void extractContents(GuiGraphicsExtractor g,int mx,int my,float dt) {
@@ -706,13 +708,19 @@ public final class  ClickGuiScreen extends Screen {
         {
             com.coflnet.pathing.PathfinderConfig pf = com.coflnet.pathing.PathfinderConfig.get();
             statusLabel(pathfinder, com.coflnet.pathing.PathfinderTuning.stats().summary(), GlassStyle.STATUS);
+            toggle(pathfinder, "Server rotation view", com.coflnet.pathing.PathVisuals.serverViewEnabled(),
+                    com.coflnet.pathing.PathVisuals.toggleServerView());
+            toggle(pathfinder, "Movement diagnostics", com.coflnet.pathing.PathVisuals.diagnosticsEnabled(),
+                    com.coflnet.pathing.PathVisuals.toggleDiagnostics());
             toggle(pathfinder,"Allow jumps",()->pf.allowJumps,()->{pf.allowJumps=!pf.allowJumps;pf.save();});
             toggle(pathfinder,"Allow parkour",()->pf.allowParkour,()->{pf.allowParkour=!pf.allowParkour;pf.save();});
             toggle(pathfinder,"Allow sprint",()->pf.allowSprint,()->{pf.allowSprint=!pf.allowSprint;pf.save();});
             add(pathfinder,new CombatSlider(panelWidth-20,"Calm movement %",0,100,5,
                     ()->pf.movementCalmness,v->{pf.movementCalmness=v;pf.save();}),26);
             options(pathfinder,"Tuning",()-> {
-                add(pathfinder,new CombatSlider(panelWidth-20,"Max turn (deg/tick)",10,60,5,
+                add(pathfinder,new CombatSlider(panelWidth-20,"Path turn speed (deg/s)",60,1200,20,
+                        ()->pf.pathTurnDegPerSec,v->{pf.pathTurnDegPerSec=v;pf.save();}),26);
+                add(pathfinder,new CombatSlider(panelWidth-20,"Max turn (deg/tick)",10,baritone.api.Settings.MAX_WALK_TURN_PER_TICK,5,
                         ()->pf.maxTurnPerTick,v->{pf.maxTurnPerTick=v;pf.save();}),26);
                 add(pathfinder,new CombatSlider(panelWidth-20,"Jump penalty",0,10,.5,
                         ()->pf.jumpPenalty,v->{pf.jumpPenalty=v;pf.save();}),26);
@@ -727,6 +735,7 @@ public final class  ClickGuiScreen extends Screen {
                 add(pathfinder,new CombatSlider(panelWidth-20,"Wall distance",0,5,.25,
                         ()->pf.wallSafetyCost,v->{pf.wallSafetyCost=v;pf.save();}),26);
             });
+            toggle(pathfinder,"Corridor A*",()->pf.corridorPathing,()->{pf.corridorPathing=!pf.corridorPathing;pf.save();});
             toggle(pathfinder,"Avoid standing NPCs",()->pf.avoidStandingEntities,()->{pf.avoidStandingEntities=!pf.avoidStandingEntities;pf.save();});
             toggle(pathfinder,"Setback guard",()->pf.setbackGuard,()->{pf.setbackGuard=!pf.setbackGuard;pf.save();});
             toggle(pathfinder,"Show path + target",()->pf.showPathOverlay,()->{pf.showPathOverlay=!pf.showPathOverlay;pf.save();});
@@ -1520,6 +1529,7 @@ public final class  ClickGuiScreen extends Screen {
         },18);
     }
     private void resetKeys() {
+        NpcFlipper.resetKey();
         if (VoicechatClient.openGuiKey() != null) VoicechatClient.openGuiKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_RIGHT_SHIFT));
         if (VoicechatClient.hudEditorKey() != null) VoicechatClient.hudEditorKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_G));
         if (VoicechatClient.voiceMenuKey() != null) VoicechatClient.voiceMenuKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_V));

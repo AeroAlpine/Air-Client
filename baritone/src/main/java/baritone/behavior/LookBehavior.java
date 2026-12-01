@@ -43,6 +43,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
      * The rotation known to the server. Returned by {@link #getEffectiveRotation()} for use in {@link IPlayerContext}.
      */
     private Rotation serverRotation;
+    private Rotation movementRotation;
 
     /**
      * The last player rotation. Used to restore the player's angle when using free look.
@@ -63,9 +64,37 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         this.smoothPitchBuffer = new ArrayDeque<>();
     }
 
+    /**
+     * Air Client: pitch of the walking view (head height along the path) when Baritone turns the
+     * real camera while walking; NaN = Baritone's own pitch. Only the yaw matters for walking.
+     */
+    public static volatile float walkPitch = Float.NaN;
+
+    /** Air Client: the target of the last tick (the target itself is cleared after each tick). */
+    private Target lastTarget;
+
     @Override
     public void updateTarget(Rotation rotation, boolean blockInteract) {
+        if (!blockInteract && !Float.isNaN(walkPitch)) {
+            rotation = new Rotation(rotation.getYaw(), walkPitch);
+        }
         this.target = new Target(rotation, Target.Mode.resolve(ctx, blockInteract), blockInteract);
+    }
+
+    /**
+     * Air Client: the rotation the player will have next tick if the target stays (this tick's
+     * target, the same turn limit from what was just sent) - for a smooth camera in between.
+     */
+    public Optional<Rotation> predictNextRotation() {
+        Target t = this.lastTarget;
+        if (t == null || t.mode != Target.Mode.CLIENT) return Optional.empty();
+        Target keep = this.target;
+        this.target = t;
+        try {
+            return Optional.of(limitTurn(this.processor.peekRotation(t.rotation)));
+        } finally {
+            this.target = keep;
+        }
     }
 
     @Override
@@ -76,6 +105,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     @Override
     public void onTick(TickEvent event) {
         if (event.getType() == TickEvent.Type.IN) {
+            movementRotation = null;
             this.processor.tick();
         }
     }
@@ -95,7 +125,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                 }
 
                 this.prevRotation = new Rotation(ctx.player().getYRot(), ctx.player().getXRot());
-                final Rotation actual = limitTurn(this.processor.peekRotation(this.target.rotation));
+                final Rotation actual = movementTurn(this.processor.peekRotation(this.target.rotation));
                 ctx.player().setYRot(actual.getYaw());
                 ctx.player().setXRot(actual.getPitch());
                 break;
@@ -125,6 +155,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                     this.prevRotation = null;
                 }
                 // The target is done being used for this game tick, so it can be invalidated
+                this.lastTarget = this.target;
                 this.target = null;
                 break;
             }
@@ -147,8 +178,16 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
     @Override
     public void onWorldEvent(WorldEvent event) {
+        movementRotation = null;
         this.serverRotation = null;
         this.target = null;
+    }
+
+    /** Physics and the position packet must use the same turn throughout a walking tick. */
+    private Rotation movementTurn(Rotation wanted) {
+        if (target.blockInteract) return limitTurn(wanted);
+        if (movementRotation == null) movementRotation = limitTurn(wanted);
+        return movementRotation;
     }
 
     /**
@@ -162,12 +201,19 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         }
         Rotation from = this.serverRotation != null ? this.serverRotation : ctx.playerRotations();
         float delta = net.minecraft.util.Mth.wrapDegrees(wanted.getYaw() - from.getYaw());
-        float smoothing = Baritone.settings().moveYawSmoothing.value;
-        if (smoothing > 0 && smoothing < 1 && !suspendSmoothing && !this.target.blockInteract
-                && Math.abs(delta) < 50f) {
-            // Air Client: follow the course, not every block centre (see moveYawSmoothing)
-            delta *= smoothing;
-            return new Rotation(from.getYaw() + delta, wanted.getPitch());
+        // A direct turn is useful when lined up and stationary. While moving or airborne,
+        // keep the eased turn so changing the aim does not redirect a running step or jump.
+        boolean direct = max >= Settings.MAX_WALK_TURN_PER_TICK && ctx.player().onGround()
+                && ctx.player().getDeltaMovement().horizontalDistanceSqr() < 0.03 * 0.03;
+        if (!direct && !suspendSmoothing && !this.target.blockInteract) {
+            if (Baritone.settings().humanTurn.value) {
+                return new Rotation(from.getYaw() + humanStep(delta, max), wanted.getPitch());
+            }
+            float smoothing = Baritone.settings().moveYawSmoothing.value;
+            if (smoothing > 0 && smoothing < 1 && Math.abs(delta) < 50f) {
+                // Follow the course without turning towards every block centre.
+                return new Rotation(from.getYaw() + delta * smoothing, wanted.getPitch());
+            }
         }
         if (Math.abs(delta) <= max) {
             return wanted;
@@ -185,6 +231,41 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
      * direction quickly, without the walking smoothing.
      */
     public static volatile boolean suspendSmoothing;
+
+    /** Slow random walk for the view unrest (degrees). */
+    private float jitter;
+    private final java.util.Random jitterRandom = new java.util.Random();
+
+    /** The player's way of turning: a share of what is left, softly at the end; unrest on straights. */
+    private float humanStep(float delta, float max) {
+        float step = humanTurnStep(Math.abs(delta), max) * Math.signum(delta);
+        double amp = Baritone.settings().humanTurnJitter.value;
+        if (amp > 0 && Math.abs(delta) < 5f && ctx.player().onGround()) {
+            float next = (float) (jitter * 0.9 + jitterRandom.nextGaussian() * amp * 0.44);
+            step += next - jitter; // only the change: the unrest wanders slowly around the course
+            jitter = next;
+        }
+        return step;
+    }
+
+    /** Degrees of one human-like turn step for an error of {@code abs} degrees (max per tick {@code max}). */
+    public static float humanTurnStep(float abs, float max) {
+        float gain = (float) (double) Baritone.settings().humanTurnGain.value;
+        float min = (float) (double) Baritone.settings().humanTurnMinStep.value;
+        float step = Math.max(abs * gain, Math.min(abs, min));
+        return Math.min(step, max > 0 ? max : 180f);
+    }
+
+    /** Ticks a moving turn takes to come within 5 degrees. */
+    public static int humanTurnTicks(float angle, float max) {
+        float e = Math.abs(angle);
+        int t = 0;
+        while (e > 5f && t < 40) {
+            e -= humanTurnStep(e, max);
+            t++;
+        }
+        return t;
+    }
 
     public float plannedMoveYaw(Rotation wanted) {
         return limitTurn(this.processor.peekRotation(wanted)).getYaw();
@@ -208,7 +289,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     @Override
     public void onPlayerRotationMove(RotationMoveEvent event) {
         if (this.target != null) {
-            final Rotation actual = limitTurn(this.processor.peekRotation(this.target.rotation));
+            final Rotation actual = movementTurn(this.processor.peekRotation(this.target.rotation));
             event.setYaw(actual.getYaw());
             event.setPitch(actual.getPitch());
         }

@@ -76,6 +76,8 @@ public final class InteractionLogger {
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
     private static final int MAX_EVENTS = 50_000;
     private static final int MAX_PATH_POINTS = 100_000;
+    /** One hour of ticks. */
+    static final int MAX_STEERING_TICKS = 72_000;
     private static final int MAX_MAP_BLOCKS = 400_000;
     private static final int MAX_ENTITIES = 3_000;
 
@@ -168,6 +170,21 @@ public final class InteractionLogger {
     public static void toggle() {
         if (recording == null) start();
         else stop();
+    }
+
+    /** Start a recording if none runs (the steering course starts it by itself). */
+    public static void startAuto() {
+        if (recording == null) start();
+    }
+
+    /** Stop the running recording and save it under {@code name} (no name screen). */
+    public static void stopAndSave(String name) {
+        Recording r = recording;
+        if (r == null) return;
+        recording = null;
+        r.event("stop");
+        r.finish();
+        save(r, name);
     }
 
     private static void start() {
@@ -308,6 +325,8 @@ public final class InteractionLogger {
         final LocalDateTime startedTime = LocalDateTime.now();
         final List<JsonObject> events = new ArrayList<>();
         final List<double[]> path = new ArrayList<>();
+        /** One row per tick, see {@link #trackSteering}. */
+        final List<double[]> steering = new ArrayList<>();
         final Map<Long, Integer> map = new HashMap<>();
         final List<String> palette = new ArrayList<>();
         /** Full block state per palette entry ("oak_stairs[facing=east,...]"), same index as palette. */
@@ -408,6 +427,7 @@ public final class InteractionLogger {
             }
             if (ticks % 20 == 0) updateArea(false);
             trackPath(mc);
+            trackSteering(mc);
             trackHotbar(mc);
             trackScreen(mc);
             trackMining(mc);
@@ -429,6 +449,24 @@ public final class InteractionLogger {
                     e.addProperty("to", now);
                 }
             }
+        }
+
+        /**
+         * Every tick, for learning how the player steers: where he is and how fast, where he
+         * looks, which keys are down (W A S D jump sprint sneak) and whether he bumps into
+         * something. Format: see "steeringFormat" in the file.
+         */
+        void trackSteering(Minecraft mc) {
+            Player p = mc.player;
+            if (steering.size() >= MAX_STEERING_TICKS) return;
+            int keys = (mc.options.keyUp.isDown() ? 1 : 0) | (mc.options.keyDown.isDown() ? 2 : 0)
+                    | (mc.options.keyLeft.isDown() ? 4 : 0) | (mc.options.keyRight.isDown() ? 8 : 0)
+                    | (mc.options.keyJump.isDown() ? 16 : 0) | (mc.options.keySprint.isDown() ? 32 : 0)
+                    | (mc.options.keyShift.isDown() ? 64 : 0) | (p.isSprinting() ? 128 : 0);
+            net.minecraft.world.phys.Vec3 v = p.getDeltaMovement();
+            steering.add(new double[]{ticks, round3(p.getX()), round3(p.getY()), round3(p.getZ()),
+                    round3(v.x), round3(v.y), round3(v.z), round2(p.getYRot()), round2(p.getXRot()),
+                    p.onGround() ? 1 : 0, keys, p.horizontalCollision ? 1 : 0});
         }
 
         void trackPath(Minecraft mc) {
@@ -756,6 +794,19 @@ public final class InteractionLogger {
                 w.endArray();
             }
             w.endArray();
+            w.name("steeringFormat").value("[tick, x, y, z, vx, vy, vz, yaw, pitch, onGround, keys, collision]"
+                    + " keys: 1=W 2=S 4=A 8=D 16=jump 32=sprint key 64=sneak 128=sprinting");
+            w.name("steering");
+            w.beginArray();
+            for (double[] p : r.steering) {
+                w.beginArray();
+                for (int i = 0; i < p.length; i++) {
+                    if (i == 0 || i >= 9) w.value((long) p[i]);
+                    else w.value(p[i]);
+                }
+                w.endArray();
+            }
+            w.endArray();
             w.setIndent(" ");
             w.name("entities");
             w.beginArray();
@@ -1025,6 +1076,13 @@ public final class InteractionLogger {
     private static double round1(double v) {
         return Math.round(v * 10.0) / 10.0;
     }
+
+    static double round3(double v) {
+
+        return Math.round(v * 1000.0) / 1000.0;
+
+    }
+
 
     private static double round2(double v) {
         return Math.round(v * 100.0) / 100.0;

@@ -61,6 +61,11 @@ public final class CommissionBot {
     private static volatile State state = State.IDLE;
     private static State afterSell = State.IDLE;
     private static final RouteWalker walker = new RouteWalker();
+    /**
+     * Arrived at a mining spot only when standing on it: with 6 blocks the bot stopped on the
+     * other side of the rock (4 blocks above the spot) and dug into the wall ("wrong side").
+     */
+    private static final double SPOT_RADIUS = 1.5;
     private static final DwarvenMiner miner = new DwarvenMiner();
     private static final Deque<Task> queue = new ArrayDeque<>();
     private static Task task;
@@ -346,16 +351,46 @@ public final class CommissionBot {
 
     /** A sword-like weapon from the hotbar (the Goblins were fought with one), if there is one. */
     private static void selectWeapon(LocalPlayer player) {
-        for (int i = 0; i < 9; i++) {
+        int slot = swordSlot(player);
+        if (slot >= 0) player.getInventory().setSelectedSlot(slot);
+    }
+
+    private static int swordSlot(LocalPlayer player) {
+        int warpSlot = AotvAssist.warpItemSlot(player, false);
+        for (int offset = 0; offset < 9; offset++) {
+            int i = (player.getInventory().getSelectedSlot() + offset) % 9;
             ItemStack stack = player.getInventory().getItem(i);
             if (stack.isEmpty()) continue;
             String name = clean(stack.getHoverName().getString()).toLowerCase(Locale.ROOT);
-            if (name.contains("aspect of the dragons") || name.contains("sword") || name.contains("blade")
+            if (warpSlot == i || name.contains("aspect of the void")
+                    || name.contains("aspect of the end")) continue;
+            if (stack.is(net.minecraft.tags.ItemTags.SWORDS) || name.contains("aspect of the dragons") || name.contains("sword") || name.contains("blade")
                     || name.contains("katana") || name.contains("dagger") || name.contains("scythe")) {
-                player.getInventory().setSelectedSlot(i);
-                return;
+                return i;
             }
         }
+        return -1;
+    }
+
+    public static int toolAfterWarp(LocalPlayer player, int fallback) {
+        int preferred = -1;
+        if (task != null && (state == State.MINING || state == State.TRAVEL || state == State.SLAYER)) {
+            boolean sword = task.kind() == Kind.SLAYER && task.commission().mobs().contains("Goblin");
+            preferred = sword ? swordSlot(player) : DwarvenMiner.pickaxeSlot(player);
+        } else if (pingplus.voicechat.client.PlayerSettings.combatEnabled) {
+            preferred = swordSlot(player);
+        }
+        return preferred >= 0 ? preferred : fallback;
+    }
+
+    public static boolean readyForCombat(LocalPlayer player) {
+        if (AotvAssist.isBusy() || com.coflnet.failsafe.Failsafe.slotFrozen()) return false;
+        boolean walker = state == State.SLAYER && task != null && !task.commission().mobs().contains("Goblin");
+        int desired = walker ? DwarvenMiner.pickaxeSlot(player) : swordSlot(player);
+        if (desired < 0) return false;
+        if (desired == player.getInventory().getSelectedSlot()) return true;
+        player.getInventory().setSelectedSlot(desired);
+        return false;
     }
 
     /** Who to fight for a slayer task: Glacite Walkers, or the Goblins of the Goblin Burrows. */
@@ -561,7 +596,7 @@ public final class CommissionBot {
                 set(State.PLAN);
                 return;
             }
-            walker.start(where, 6.0, true);
+            walker.start(where, SPOT_RADIUS, true);
         }
         message("§7Next: §f" + task.name());
         set(State.TRAVEL);
@@ -587,12 +622,17 @@ public final class CommissionBot {
             return;
         }
         RouteWalker.Result r = walker.tick(mc);
+        // slayer: fight as soon as we are in the area - waiting for the exact spot (10 blocks)
+        // never started Combat when the route did not get right there
+        if (task.kind() == Kind.SLAYER && walker.target() != null
+                && (player.position().distanceTo(walker.target()) < 25
+                || r == RouteWalker.Result.FAILED && player.position().distanceTo(walker.target()) < 40)) {
+            startSlayer(player);
+            return;
+        }
         if (r == RouteWalker.Result.ARRIVED) {
             if (task.kind() == Kind.SLAYER) {
-                AotvAssist.suppress(true); // Combat walks: no etherwarp, no teleport
-                if (task.commission().mobs().contains("Goblin")) selectWeapon(player); // like the recording
-                FollowFeature.borrow(slayerTargets(task));
-                set(State.SLAYER);
+                startSlayer(player);
             } else {
                 startMiner();
                 set(State.MINING);
@@ -604,10 +644,39 @@ public final class CommissionBot {
         }
     }
 
+    /** Combat on for the slayer task, with the right weapon (sword: Goblins, pickaxe: Walkers). */
+    private static void startSlayer(LocalPlayer player) {
+        walker.stop();
+        AotvAssist.suppress(true); // Combat walks: no etherwarp, no teleport
+        holdSlayerWeapon(player);
+        FollowFeature.borrow(slayerTargets(task));
+        message("§7Combat on: §f" + String.join(", ", slayerTargets(task)));
+        set(State.SLAYER);
+    }
+
+    private static long weaponCheckAt;
+
+    private static void holdSlayerWeapon(LocalPlayer player) {
+        if (task == null || player == null) return;
+        if (task.commission().mobs().contains("Goblin")) {
+            selectWeapon(player); // like the recording
+        } else {
+            int pick = DwarvenMiner.pickaxeSlot(player); // Glacite Walkers: the pickaxe
+            if (pick >= 0) player.getInventory().setSelectedSlot(pick);
+        }
+    }
+
     private static void slayer(Minecraft mc, long now) {
         if (task == null || isDone(task.name())) {
             finishTask();
             return;
+        }
+        if (!FollowFeature.isBorrowed()) {
+            FollowFeature.borrow(slayerTargets(task)); // Combat got switched off: on again
+        }
+        if (now >= weaponCheckAt && mc.player != null) {
+            weaponCheckAt = now + 2_000L;
+            holdSlayerWeapon(mc.player);
         }
         if (now - stateAt > SLAYER_TIMEOUT_MS) {
             log("Slayer took too long, moving on");
@@ -639,7 +708,7 @@ public final class CommissionBot {
                 if (s.pos().distanceTo(player.position()) < 15) continue;
                 if (!area.isEmpty() && !s.area().equalsIgnoreCase(area)) continue;
                 log("Spot empty, moving to " + s.area());
-                walker.start(s.pos(), 6.0, true);
+                walker.start(s.pos(), SPOT_RADIUS, true);
                 set(State.TRAVEL);
                 return;
             }

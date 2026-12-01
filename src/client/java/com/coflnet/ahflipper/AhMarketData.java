@@ -7,7 +7,6 @@ import com.google.gson.JsonParser;
 
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -25,9 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class AhMarketData {
     private static final String BASE = "https://sky.coflnet.com/api";
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .build();
+    private static final com.coflnet.utils.SafeHttpClient CLIENT =
+            new com.coflnet.utils.SafeHttpClient("AhMarketData", Duration.ofSeconds(10));
 
     private static final Map<String, SoldCache> SOLD_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, AnalysisCache> ANALYSIS_CACHE = new ConcurrentHashMap<>();

@@ -31,6 +31,8 @@ import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.movements.*;
+import baritone.pathing.follow.PathFollower;
+import baritone.pathing.follow.PlayerSim;
 import baritone.utils.BlockStateInterface;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
@@ -63,6 +65,9 @@ public class PathExecutor implements IPathExecutor, Helper {
     private final IPath path;
     private int pathPosition;
     private int ticksAway;
+    /** Air Client: ticks off the path while on the ground. */
+    private int groundAwayTicks;
+    private Movement airborneJump;
     private int ticksOnCurrent;
     private Double currentMovementOriginalCostEstimate;
     private Integer costEstimateIndex;
@@ -84,6 +89,57 @@ public class PathExecutor implements IPathExecutor, Helper {
         this.pathPosition = 0;
     }
 
+    private MovementTraverse landingWalk;
+    private int landingTicks;
+
+    private boolean rejoinAfterLanding() {
+        var moves = path.movements();
+        if (pathPosition >= moves.size() && landingWalk == null) return false;
+        if (DirectWalkLine.coastingPastMove(ctx, moves, pathPosition)) {
+            clearKeys();
+            sprintNextTick = false;
+            return true;
+        }
+        if (landingWalk != null) {
+            if (ctx.playerFeet().equals(landingWalk.getDest())) {
+                landingWalk = null;
+                pathPosition++;
+                onChangeInPathPosition();
+                return false;
+            }
+            // Momentum can carry us onto an even later segment during the connector itself.
+            if (DirectWalkLine.landingIndex(ctx, moves, pathPosition) > pathPosition + 1) landingWalk = null;
+        }
+        if (landingWalk == null) {
+            int best = DirectWalkLine.landingIndex(ctx, moves, pathPosition);
+            if (best <= pathPosition) return false;
+            var node = moves.get(best - 1).getDest();
+            boolean reached = ctx.playerFeet().equals(node);
+            pathPosition = reached ? best : best - 1;
+            onChangeInPathPosition();
+            if (reached) return false;
+            // Drive the short connector before handing control to the movement beyond it.
+            // The old executor's off-path check would otherwise snap back to an earlier move.
+            landingWalk = new MovementTraverse(behavior.baritone, ctx.playerFeet(), node);
+            landingTicks = 0;
+        }
+        if (++landingTicks > 24 || !DirectWalkLine.clearJoin(ctx, landingWalk.getDest())) {
+            landingWalk = null;
+            cancel();
+            return true;
+        }
+        var result = landingWalk.update();
+        if (result == SUCCESS) {
+            landingWalk = null;
+            pathPosition++;
+            onChangeInPathPosition();
+        } else if (result == UNREACHABLE || result == FAILED) {
+            landingWalk = null;
+            cancel();
+        }
+        return true;
+    }
+
     /**
      * Tick this executor
      *
@@ -91,6 +147,7 @@ public class PathExecutor implements IPathExecutor, Helper {
      * not sneaking out over lava), false otherwise
      */
     public boolean onTick() {
+        if (rejoinAfterLanding()) return false;
         if (pathPosition == path.length() - 1) {
             pathPosition++;
         }
@@ -99,9 +156,39 @@ public class PathExecutor implements IPathExecutor, Helper {
         }
         Movement movement = (Movement) path.movements().get(pathPosition);
         BetterBlockPos whereAmI = ctx.playerFeet();
-        if (!movement.getValidPositions().contains(whereAmI)) {
+        // Air Client: our own steering (PathFollower) knows where on the path it is itself
+        boolean follow = Baritone.settings().ownSteering.value && PathFollower.canFollow(movement);
+        if (!follow && isJump(movement)) {
+            if (ctx.player().onGround() && airborneJump == movement) {
+                airborneJump = null;
+                int landed = landingAfterJump(whereAmI, new BlockStateInterface(ctx));
+                if (landed >= 0) {
+                    logDebug("Continuing from a later landing on the path: " + whereAmI);
+                    pathPosition = landed;
+                    onChangeInPathPosition();
+                    return onTick();
+                }
+            } else if (!ctx.player().onGround() && ticksOnCurrent > 0 && !ctx.player().isInWater()
+                    && !ctx.player().isInLava() && !ctx.player().onClimbable() && !ctx.player().isFallFlying()) {
+                airborneJump = movement;
+                if (coastsToLaterLanding()) {
+                    clearKeys();
+                    sprintNextTick = false;
+                    ticksOnCurrent++;
+                    return false;
+                }
+            }
+        }
+        if (!follow && airborneJump != movement && !movement.getValidPositions().contains(whereAmI)) {
             for (int i = 0; i < pathPosition && i < path.length(); i++) {//this happens for example when you lag out and get teleported back a couple blocks
                 if (((Movement) path.movements().get(i)).getValidPositions().contains(whereAmI)) {
+                    if (Baritone.settings().offPathReplanDistance.value > 0) {
+                        // Air Client: back on an earlier part of the path (slid past a corner, set
+                        // back): never walk back along the old path - plan a new one from here
+                        logDebug("Behind on the path (move " + i + " of " + pathPosition + "): new path from here");
+                        cancel();
+                        return false;
+                    }
                     int previousPos = pathPosition;
                     pathPosition = i;
                     for (int j = pathPosition; j <= previousPos; j++) {
@@ -137,6 +224,24 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
         } else {
             ticksAway = 0;
+        }
+        // Air Client: lost on the ground = plan a new path from here right away. Walking back to the
+        // old path was what went wrong (turning back, fighting the slide, falling off edges).
+        // (not right after a warp: the landing is up to 2 blocks off and the next move walks there)
+        boolean afterWarp = path.movements().get(pathPosition) instanceof MovementWarp
+                || pathPosition > 0 && path.movements().get(pathPosition - 1) instanceof MovementWarp
+                && ticksOnCurrent < 15;
+        if (!afterWarp && ctx.player().onGround() && !ctx.player().isInWater()
+                && status.first() > Baritone.settings().offPathReplanDistance.value) {
+            if (++groundAwayTicks > Baritone.settings().offPathReplanTicks.value) {
+                logDebug("Off the path (" + String.format(java.util.Locale.ROOT, "%.1f", status.first())
+                        + " blocks): new path from here");
+                groundAwayTicks = 0;
+                cancel();
+                return false;
+            }
+        } else {
+            groundAwayTicks = 0;
         }
         if (possiblyOffPath(status, MAX_MAX_DIST_FROM_PATH)) { // ok, stop right away, we're way too far.
             logDebug("too far from path");
@@ -222,6 +327,10 @@ public class PathExecutor implements IPathExecutor, Helper {
             clearKeys();
             return true;
         }
+        if (follow && movement.toBreak(bsi).isEmpty() && movement.toPlace(bsi).isEmpty()) {
+            return followTick();
+        }
+        follower = null;
         // Air Client: already standing at the end of the NEXT walking movement (two ahead).
         // Baritone only skips ahead from three movements on; on half-slab stairs the player is
         // a block further than counted (half steps), the current movement led him back to the
@@ -264,6 +373,13 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
         }
         movement.setNextYaw(nextYaw(pathPosition));
+        movement.setRemainingAfter(remainingAfter(pathPosition));
+        IMovement following = pathPosition + 1 < path.movements().size() ? path.movements().get(pathPosition + 1) : null;
+        movement.setNextIsWalk(following instanceof MovementTraverse || following instanceof MovementDiagonal);
+        movement.setStopAtDestination(following instanceof MovementLongJump || following instanceof MovementParkour
+                || following instanceof MovementHighAscend || following instanceof MovementFall
+                || following instanceof MovementDescend descend && descend.needsControlledDrop()
+                || following instanceof MovementTraverse traverse && traverse.needsControlledDrop());
         MovementStatus movementStatus = movement.update();
         if (movementStatus == UNREACHABLE || movementStatus == FAILED) {
             logDebug("Movement returns status " + movementStatus);
@@ -293,6 +409,103 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
         }
         return canCancel; // movement is in progress, but if it reports cancellable, PathingBehavior is good to cut onto the next path
+    }
+
+    private PathFollower follower;
+    private static boolean followerErrorShown;
+
+    /** One tick of our own steering (see {@link PathFollower}). */
+    private boolean followTick() {
+        if (follower == null) {
+            follower = new PathFollower();
+            if (Baritone.settings().followerDebug.value) System.out.println("[follower] new path, " + path.movements().size() + " moves");
+            follower.reset(pathPosition);
+        }
+        PathExecutor nextEx = behavior.getNext();
+        List<IMovement> nextMoves = nextEx == null ? null : nextEx.getPath().movements();
+        PathFollower.Tick t;
+        try {
+            t = follower.tick(ctx.player(), path.movements(), nextMoves, pathPosition);
+        } catch (RuntimeException e) {
+            if (!followerErrorShown) {
+                followerErrorShown = true;
+                System.out.println("[follower] error, Baritone's movements take over: " + e);
+                e.printStackTrace(System.out);
+            }
+            follower = null;
+            Baritone.settings().ownSteering.value = false;
+            return true;
+        }
+        if (t.pathPosition < 0) {
+            pathPosition = path.length() - 1; // done: the next path (or the goal) takes over
+            ticksOnCurrent = 0;
+        } else if (t.pathPosition > pathPosition) {
+            pathPosition = t.pathPosition;
+            ticksOnCurrent = 0;
+        }
+        baritone.api.utils.input.Input[] all = {Input.MOVE_FORWARD, Input.MOVE_BACK, Input.MOVE_LEFT, Input.MOVE_RIGHT, Input.JUMP, Input.SNEAK};
+        boolean[] down = {t.forward, t.back, t.left, t.right, t.jump, t.sneak};
+        behavior.baritone.getInputOverrideHandler().clearAllKeys();
+        for (int i = 0; i < all.length; i++) {
+            behavior.baritone.getInputOverrideHandler().setInputForceState(all[i], down[i]);
+        }
+        sprintNextTick = t.sprint;
+        if (!t.sprint) ctx.player().setSprinting(false);
+        behavior.baritone.getLookBehavior().updateTarget(new Rotation(t.yaw, ctx.player().getXRot()), false);
+        if (++ticksOnCurrent > currentMovementOriginalCostEstimate + Baritone.settings().movementTimeoutTicks.value + 40) {
+            logDebug("No progress along the path for " + ticksOnCurrent + " ticks. Cancelling.");
+            cancel();
+        }
+        return t.safeToCancel;
+    }
+
+    private static boolean isJump(IMovement movement) {
+        return movement instanceof MovementAscend || movement instanceof MovementHighAscend
+                || movement instanceof MovementParkour || movement instanceof MovementLongJump;
+    }
+
+    /** Reuse the existing flight physics to coast across a later step only if it is a valid landing. */
+    private boolean coastsToLaterLanding() {
+        var player = ctx.player();
+        if (player.isInWater() || player.isInLava() || player.onClimbable() || player.isFallFlying()
+                || player.getAbilities().flying
+                || player.getDeltaMovement().y > 0 && player.getY() < airborneJump.getDest().getY()
+                || player.getDeltaMovement().horizontalDistanceSqr() < 0.03 * 0.03
+                || pathPosition + 1 >= path.movements().size()) {
+            return false;
+        }
+        PlayerSim sim = PlayerSim.from(player);
+        PlayerSim.State state = PlayerSim.State.from(player);
+        PlayerSim.Keys released = new PlayerSim.Keys();
+        BlockStateInterface blocks = new BlockStateInterface(ctx);
+        for (int i = 0; i < 28; i++) {
+            sim.step(state, released);
+            BetterBlockPos feet = new BetterBlockPos(state.x, state.y + 0.1251, state.z);
+            if (state.hCollision || !blocks.worldContainsLoadedChunk(feet.x, feet.z)
+                    || !blocks.get0(feet).getFluidState().isEmpty()) return false;
+            if (state.onGround) {
+                // Path feet are normalized above slabs and stairs. Requiring the center of the
+                // feet to have support keeps a shoulder grazing a platform from qualifying.
+                var block = blocks.get0(feet).getBlock();
+                if (block instanceof net.minecraft.world.level.block.SlabBlock
+                        || block instanceof net.minecraft.world.level.block.StairBlock) feet = feet.above();
+                return sim.floorUnder(state.x, state.y, state.z) && landingAfterJump(feet, blocks) >= 0;
+            }
+        }
+        return false;
+    }
+
+    /** First exact landing on the next eight uninterrupted walking/jump movements. */
+    private int landingAfterJump(BetterBlockPos feet, BlockStateInterface blocks) {
+        if (!blocks.worldContainsLoadedChunk(feet.x, feet.z) || !MovementHelper.canWalkOn(ctx, feet.below())) return -1;
+        int end = Math.min(pathPosition + 9, path.movements().size());
+        for (int i = pathPosition; i < end; i++) {
+            Movement candidate = (Movement) path.movements().get(i);
+            if (!(isWalkingMove(candidate) || isJump(candidate)) || !candidate.toBreak(blocks).isEmpty()
+                    || !candidate.toPlace(blocks).isEmpty()) return -1;
+            if (candidate.getDest().equals(feet)) return i == pathPosition ? -1 : i + 1;
+        }
+        return -1;
     }
 
     private static boolean isWalkingMove(IMovement movement) {
@@ -339,51 +552,7 @@ public class PathExecutor implements IPathExecutor, Helper {
     }
 
     private int smoothingTarget(BetterBlockPos feet) {
-        int best = pathPosition;
-        if (!ctx.player().onGround()) {
-            return best;
-        }
-        Vec3 from = ctx.player().position();
-        for (int i = pathPosition; i < path.movements().size() && i <= pathPosition + 5; i++) {
-            IMovement m = path.movements().get(i);
-            if (!(m instanceof MovementTraverse || m instanceof MovementDiagonal)) {
-                break;
-            }
-            if (m.getSrc().y != feet.y || m.getDest().y != feet.y) {
-                break;
-            }
-            if (!lineWalkable(from, m.getDest(), feet.y)) {
-                break;
-            }
-            best = i;
-        }
-        return best;
-    }
-
-    /** Body (feet + head, 0.3 to each side) passes on solid ground in a straight line. */
-    private boolean lineWalkable(Vec3 from, BlockPos dest, int y) {
-        double dx = dest.getX() + 0.5 - from.x;
-        double dz = dest.getZ() + 0.5 - from.z;
-        double length = Math.sqrt(dx * dx + dz * dz);
-        if (length < 1.0E-3) {
-            return true;
-        }
-        double ux = dx / length;
-        double uz = dz / length;
-        double sx = -uz * 0.3;
-        double sz = ux * 0.3;
-        for (double t = 0.25; t <= length; t += 0.25) {
-            for (int side = -1; side <= 1; side++) {
-                int bx = (int) Math.floor(from.x + ux * t + sx * side);
-                int bz = (int) Math.floor(from.z + uz * t + sz * side);
-                if (!MovementHelper.canWalkThrough(ctx, new BetterBlockPos(bx, y, bz))
-                        || !MovementHelper.canWalkThrough(ctx, new BetterBlockPos(bx, y + 1, bz))
-                        || !MovementHelper.canWalkOn(ctx, new BetterBlockPos(bx, y - 1, bz))) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return DirectWalkLine.target(ctx, path.movements(), pathPosition, feet);
     }
 
     private Pair<Double, BlockPos> closestPathPos(IPath path) {
@@ -432,6 +601,21 @@ public class PathExecutor implements IPathExecutor, Helper {
         // no need to pause our very last movement when it would have otherwise cleanly exited with MovementStatus SUCCESS
         positions = positions.subList(1, positions.size());
         return positions.contains(ctx.playerFeet());
+    }
+
+    /**
+     * Air Client: flat length of the path after movement {@code index}, when the path ends in the
+     * goal (we have to stop there); NaN when it goes on into another segment.
+     */
+    private double remainingAfter(int index) {
+        if (path.getGoal() == null || !path.getGoal().isInGoal(path.getDest())) return Double.NaN;
+        List<BetterBlockPos> positions = path.positions();
+        double sum = 0;
+        for (int i = index + 1; i + 1 < positions.size() && i < index + 12; i++) {
+            BetterBlockPos a = positions.get(i), b = positions.get(i + 1);
+            sum += Math.hypot(b.x - a.x, b.z - a.z);
+        }
+        return index + 12 < positions.size() - 1 ? Double.NaN : sum;
     }
 
     private boolean possiblyOffPath(Pair<Double, BlockPos> status, double leniency) {
@@ -506,6 +690,8 @@ public class PathExecutor implements IPathExecutor, Helper {
             return false;
         }
         IMovement current = path.movements().get(pathPosition);
+        if (current instanceof MovementDescend descend && descend.needsControlledDrop()
+                || current instanceof MovementTraverse traverse && traverse.needsControlledDrop()) return false;
 
         // traverse requests sprinting, so we need to do this check first
         if (current instanceof MovementTraverse && pathPosition < path.length() - 3) {
@@ -741,6 +927,7 @@ public class PathExecutor implements IPathExecutor, Helper {
     }
 
     private void onChangeInPathPosition() {
+        airborneJump = null;
         clearKeys();
         ticksOnCurrent = 0;
     }
@@ -777,6 +964,7 @@ public class PathExecutor implements IPathExecutor, Helper {
             ret.currentMovementOriginalCostEstimate = currentMovementOriginalCostEstimate;
             ret.costEstimateIndex = costEstimateIndex;
             ret.ticksOnCurrent = ticksOnCurrent;
+            ret.airborneJump = airborneJump;
             return ret;
         }).orElseGet(this::cutIfTooLong); // dont actually call cutIfTooLong every tick if we won't actually use it, use a method reference
     }
@@ -798,6 +986,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 ret.costEstimateIndex = costEstimateIndex - cutoffAmt;
             }
             ret.ticksOnCurrent = ticksOnCurrent;
+            ret.airborneJump = airborneJump;
             return ret;
         }
         return this;

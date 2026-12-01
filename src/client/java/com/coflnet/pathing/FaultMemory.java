@@ -175,6 +175,17 @@ public final class FaultMemory {
         }
     }
 
+    static double extraWalkTicks(net.minecraft.core.BlockPos pos) {
+        PathfinderConfig config = PathfinderConfig.get();
+        if (!config.learnFromFaults) return 0;
+        var faults = WORLDS.get(activeWorld);
+        if (faults == null) return 0;
+        var fault = faults.get(key(pos.getX(), pos.getY(), pos.getZ()));
+        if (fault == null || !fault.confirmed && !confirms(fault.count, config.faultMinCount)) return 0;
+        double count = decay(fault.count, com.coflnet.pathing.sim.SimClock.millis() - fault.lastAt, config.faultHalfLifeHours);
+        return 3.6 * (multiplier(count, config.faultPenaltyStrength, config.faultMaxMultiplier) - 1);
+    }
+
     public static int size() {
         int total = 0;
         for (Map<Long, Fault> faults : WORLDS.values()) {

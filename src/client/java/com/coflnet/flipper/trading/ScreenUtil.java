@@ -287,6 +287,20 @@ public final class ScreenUtil {
     }
 
     public static List<GuiOrder> scanOrders() {
+        var orders = sync(ScreenUtil::scanNonReservedOrdersOnClient);
+        return orders == null ? new ArrayList<>() : orders;
+    }
+
+    private static List<GuiOrder> scanNonReservedOrdersOnClient() {
+        var orders = scanAllOrders();
+        com.coflnet.ahflipper.NpcFlipper.observeBazaarOrders(orders);
+        for (var it = orders.iterator(); it.hasNext();) {
+            if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(it.next().itemName)) it.remove();
+        }
+        return orders;
+    }
+
+    public static List<GuiOrder> scanAllOrders() {
         List<GuiOrder> result = sync(() -> {
             List<GuiOrder> list = new ArrayList<>();
             Minecraft client = Minecraft.getInstance();
@@ -1020,6 +1034,7 @@ public final class ScreenUtil {
     }
 
     public static int findOrderSlot(String displayName, boolean sellSide) {
+        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(displayName)) return -1;
         return sync(() -> {
             Minecraft client = Minecraft.getInstance();
             if (!(client.gui.screen() instanceof AbstractContainerScreen<?> container)) {

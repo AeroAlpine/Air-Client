@@ -16,6 +16,7 @@ public final class MinecraftWorld implements AStarPathfinder.World {
     private final Level level;
     private final Map<Long, Double> topCache = new HashMap<>();
     private final Map<Long, Boolean> solidCache = new HashMap<>();
+    private final Map<Long, List<AABB>> shapes = new HashMap<>();
 
     public MinecraftWorld(Level level) {
         this.level = level;
@@ -24,6 +25,7 @@ public final class MinecraftWorld implements AStarPathfinder.World {
     public void clearCache() {
         topCache.clear();
         solidCache.clear();
+        shapes.clear();
     }
 
     @Override
@@ -50,7 +52,7 @@ public final class MinecraftWorld implements AStarPathfinder.World {
     @Override
     public List<Double> surfaces(int x, int z, double minY, double maxY) {
         if (!loaded(x, z)) return List.of();
-        int from = (int) Math.floor(minY);
+        int from = (int) Math.floor(minY) - 2;
         int to = (int) Math.floor(maxY);
         List<Double> out = new ArrayList<>(2);
         for (int y = to; y >= from; y--) {
@@ -77,5 +79,24 @@ public final class MinecraftWorld implements AStarPathfinder.World {
         AABB box = new AABB(x - 0.3, floorY + 0.02, z - 0.3,
                 x + 0.3, floorY + 1.79, z + 0.3);
         return !level.getBlockCollisions(null, box).iterator().hasNext();
+    }
+
+    @Override
+    public List<Double> surfacesAt(double x, double z, double minY, double maxY) {
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        if (!loaded(bx, bz)) return List.of();
+        double localX = x - bx, localZ = z - bz;
+        List<Double> result = new ArrayList<>(2);
+        // Include shapes like walls whose collision box extends above their block cell.
+        for (int by = (int) Math.floor(minY) - 2; by <= (int) Math.floor(maxY); by++) {
+            BlockPos at = new BlockPos(bx, by, bz);
+            for (AABB box : shapes.computeIfAbsent(at.asLong(), key ->
+                    level.getBlockState(at).getCollisionShape(level, at).toAabbs())) {
+                double y = by + box.maxY;
+                if (y >= minY && y <= maxY && localX >= box.minX && localX <= box.maxX
+                        && localZ >= box.minZ && localZ <= box.maxZ) result.add(y);
+            }
+        }
+        return result;
     }
 }

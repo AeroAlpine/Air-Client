@@ -17,6 +17,8 @@
 
 package baritone.pathing.movement.movements;
 
+import baritone.Baritone;
+
 import baritone.api.IBaritone;
 import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.utils.BetterBlockPos;
@@ -91,6 +93,30 @@ public class MovementFall extends Movement {
         }
 
         BlockPos playerFeet = ctx.playerFeet();
+        // Let lateral momentum settle before walking off a narrow ledge. A full strafe at
+        // boosted speed can overshoot the centre on every tick and never leave the ledge.
+        if (ctx.player().onGround() && src.y - dest.getY() >= 3) {
+            int jx = dest.x - src.x, jz = dest.z - src.z;
+            double jl = Math.hypot(jx, jz);
+            if (jl > 0) {
+                var player = ctx.player();
+                Vec3 v = player.getDeltaMovement();
+                double lateralSpeed = (v.x * jz - v.z * jx) / jl;
+                double lateralOffset = ((player.getX() - src.x - 0.5) * jz
+                        - (player.getZ() - src.z - 0.5) * jx) / jl;
+                if (Math.abs(lateralSpeed) > 0.06 || Math.abs(lateralOffset) > 0.20) {
+                    float yaw = (float) Math.toDegrees(Math.atan2(-jx, jz));
+                    Rotation look = new Rotation(yaw, ctx.playerRotations().getPitch());
+                    float appliedYaw = ((baritone.behavior.LookBehavior) baritone.getLookBehavior()).plannedMoveYaw(look);
+                    boolean aligned = Math.abs(net.minecraft.util.Mth.wrapDegrees(appliedYaw - yaw)) < 15;
+                    boolean settled = Math.abs(lateralSpeed) <= 0.06;
+                    return state.setTarget(new MovementTarget(look, false))
+                            .setInput(Input.SPRINT, false).setInput(Input.SNEAK, true)
+                            .setInput(Input.MOVE_LEFT, aligned && settled && lateralOffset < -0.20)
+                            .setInput(Input.MOVE_RIGHT, aligned && settled && lateralOffset > 0.20);
+                }
+            }
+        }
         Rotation toDest = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.getBlockPosCenter(dest), ctx.playerRotations());
         Rotation targetRotation = null;
         BlockState destState = ctx.world().getBlockState(dest);
@@ -135,9 +161,12 @@ public class MovementFall extends Movement {
                         return state.setStatus(MovementStatus.SUCCESS);
                     } // don't else return state; we need to stay centered because this water might be flowing under the surface
                 }
-            } else {
+            } else if (ctx.player().onGround()) {
                 return state.setStatus(MovementStatus.SUCCESS);
             }
+        }
+        if (!isWater && targetRotation == null && !ctx.player().onGround() && avoid() == null) {
+            return steerToLanding(state);
         }
         Vec3 destCenter = VecUtils.getBlockPosCenter(dest); // we are moving to the 0.5 center not the edge (like if we were falling on a ladder)
         double flatX = destCenter.x - ctx.player().position().x;
@@ -174,6 +203,26 @@ public class MovementFall extends Movement {
             }
         }
         return state;
+    }
+
+    private MovementState steerToLanding(MovementState state) {
+        var player = ctx.player();
+        Vec3 velocity = player.getDeltaMovement();
+        double gravity = player.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.GRAVITY);
+        double height = player.getY() - MovementHelper.floorHeight(ctx, dest);
+        double coast = MovementHelper.airCoastFactor(velocity.y, gravity, height);
+        double x = dest.x + 0.5 - player.getX() - coast * velocity.x;
+        double z = dest.z + 0.5 - player.getZ() - coast * velocity.z;
+        float yaw = (float) Math.toDegrees(Math.atan2(src.x - dest.x, dest.z - src.z));
+        Rotation look = new Rotation(yaw, ctx.playerRotations().getPitch());
+        float appliedYaw = ((baritone.behavior.LookBehavior) baritone.getLookBehavior()).plannedMoveYaw(look);
+        double angle = Math.toRadians(appliedYaw);
+        double forward = z * Math.cos(angle) - x * Math.sin(angle);
+        double left = x * Math.cos(angle) + z * Math.sin(angle);
+        return state.setTarget(new MovementTarget(look, false))
+                .setInput(Input.MOVE_FORWARD, forward > 0.22).setInput(Input.MOVE_BACK, forward < -0.22)
+                .setInput(Input.MOVE_LEFT, left > 0.22).setInput(Input.MOVE_RIGHT, left < -0.22)
+                .setInput(Input.SPRINT, false);
     }
 
     private Direction avoid() {

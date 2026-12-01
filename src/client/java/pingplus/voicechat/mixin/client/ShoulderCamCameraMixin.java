@@ -15,7 +15,11 @@ public abstract class ShoulderCamCameraMixin {
 
     @Redirect(method = "alignWithEntity", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Camera;setRotation(FF)V"))
     private void voicechat$shoulderCamRotation(Camera camera, float yaw, float pitch) {
-        if (ShoulderCamFeature.active()) {
+        if (camera.entity() instanceof net.minecraft.client.player.LocalPlayer player
+                && com.coflnet.pathing.PathVisuals.rawCamera()) {
+            var rotations = (com.coflnet.mixin.LocalPlayerRotationAccessor) player;
+            setRotation(rotations.cofl$getYRotLast(), rotations.cofl$getXRotLast());
+        } else if (ShoulderCamFeature.active()) {
             setRotation(ShoulderCamFeature.cameraYaw(), ShoulderCamFeature.cameraPitch());
         } else {
             setRotation(yaw, pitch);

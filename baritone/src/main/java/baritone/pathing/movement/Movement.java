@@ -152,6 +152,7 @@ public abstract class Movement implements IMovement, MovementHelper {
         }
         preTurn();
         noTurnBack();
+        noLookBack();
         currentState.getTarget().getRotation().ifPresent(rotation -> {
             baritone.getLookBehavior().updateTarget(
                     rotation,
@@ -162,6 +163,9 @@ public abstract class Movement implements IMovement, MovementHelper {
         });
         dropStyle();
         edgeBrake();
+        cornerBrake();
+        momentumGuard();
+        edgeGuard();
         baritone.getInputOverrideHandler().clearAllKeys();
         currentState.getInputStates().forEach((input, forced) -> {
             baritone.getInputOverrideHandler().setInputForceState(input, forced);
@@ -191,6 +195,7 @@ public abstract class Movement implements IMovement, MovementHelper {
      * executor moves on to the next movement anyway.
      */
     private void noTurnBack() {
+        if (carrot != null) return;
         if (currentState.getStatus() != MovementStatus.RUNNING || currentState.getTarget().hasToForceRotations()
                 || currentState.getTarget().getRotation().isEmpty()
                 || !(this instanceof baritone.pathing.movement.movements.MovementTraverse
@@ -214,12 +219,61 @@ public abstract class Movement implements IMovement, MovementHelper {
         }
     }
 
+    /**
+     * The next bit of path is behind us (overshot a corner, slid past the end, a new path from
+     * here): never turn the view round for it - the player never does (his runs: no turning back,
+     * S 0 %). Keep looking where we look and step back / sideways with S, A, D. Only for short
+     * corrections (under 3 blocks); a real turn of the course is turned into normally.
+     */
+    private void noLookBack() {
+        if (carrot != null) return;
+        if (currentState.getStatus() != MovementStatus.RUNNING || currentState.getTarget().hasToForceRotations()
+                || currentState.getTarget().getRotation().isEmpty() || !ctx.player().onGround()
+                || !(this instanceof baritone.pathing.movement.movements.MovementTraverse
+                || this instanceof baritone.pathing.movement.movements.MovementDiagonal
+                || this instanceof baritone.pathing.movement.movements.MovementDescend
+                || this instanceof baritone.pathing.movement.movements.MovementAscend)) {
+            return;
+        }
+        net.minecraft.world.phys.Vec3 p = ctx.player().position();
+        double tx = dest.x + 0.5 - p.x, tz = dest.z + 0.5 - p.z;
+        double dist = Math.hypot(tx, tz);
+        if (dist < 0.15 || dist > 3.0) return;
+        float view = ((LookBehavior) baritone.getLookBehavior()).plannedMoveYaw(
+                new Rotation(ctx.player().getYRot(), ctx.player().getXRot()));
+        float toYaw = (float) Math.toDegrees(Math.atan2(-tx, tz));
+        float off = net.minecraft.util.Mth.wrapDegrees(toYaw - view);
+        int nowTick = ctx.player().tickCount;
+        if (Math.abs(off) <= 100f) {
+            backStepTicks = 0;
+            return;
+        }
+        // the path really goes back (the next move is behind us too) or we stepped back long
+        // enough: turn round normally instead of walking backwards
+        boolean nextBehind = nextYaw != null && Math.abs(net.minecraft.util.Mth.wrapDegrees(nextYaw - view)) > 100f;
+        if (nextBehind || nowTick - lastBackStepTick > 2) backStepTicks = 0;
+        lastBackStepTick = nowTick;
+        if (nextBehind || ++backStepTicks > 20) return;
+        Rotation r = currentState.getTarget().getRotation().get();
+        currentState.setTarget(new MovementState.MovementTarget(new Rotation(view, r.getPitch()), false));
+        double rad = Math.toRadians(off);
+        currentState.setInput(Input.MOVE_FORWARD, false);
+        currentState.setInput(Input.SPRINT, false);
+        currentState.setInput(Input.MOVE_BACK, Math.cos(rad) < -0.38);
+        // yaw grows clockwise: a positive offset is to our right
+        currentState.setInput(Input.MOVE_RIGHT, Math.sin(rad) > 0.38);
+        currentState.setInput(Input.MOVE_LEFT, Math.sin(rad) < -0.38);
+    }
+
+    private static int backStepTicks;
+    private static int lastBackStepTick;
+
     private boolean stillSlidingToEdge() {
         if (!(this instanceof baritone.pathing.movement.movements.MovementTraverse
                 || this instanceof baritone.pathing.movement.movements.MovementDiagonal
                 || this instanceof baritone.pathing.movement.movements.MovementAscend
                 || this instanceof baritone.pathing.movement.movements.MovementDescend)
-                || !ctx.player().onGround() || !edgeAfterDest()) {
+                || !ctx.player().onGround() || !(stopAtDestination || edgeAfterDest() && nextIsWalk)) {
             return false;
         }
         int dx = dest.x - src.x, dz = dest.z - src.z;
@@ -247,23 +301,199 @@ public abstract class Movement implements IMovement, MovementHelper {
                 || this instanceof baritone.pathing.movement.movements.MovementDiagonal
                 || this instanceof baritone.pathing.movement.movements.MovementAscend
                 || this instanceof baritone.pathing.movement.movements.MovementDescend)
-                || !edgeAfterDest()) {
+                || Double.isNaN(stopDistance())) {
             return;
         }
         int dx = dest.x - src.x, dz = dest.z - src.z;
         double len = Math.sqrt(dx * dx + dz * dz);
         if (len == 0) return;
         net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
-        double left = ((dest.x + 0.5 - p.x) * dx + (dest.z + 0.5 - p.z) * dz) / len;
+        // how far until we must stand: the end of the path (several moves ahead) or the edge here
+        double left = stopDistance();
         double along = (v.x * dx + v.z * dz) / len;
         if (along <= 0.05) return;
         // what friction alone still carries us, plus this tick's move (keys act from the next one)
         double coast = along / (1 - 0.546) + along;
         if (coast > left + 0.15) {
+            // only let go: S against the slide held the bot back after every drop ("S pressed with
+            // nothing there"); the sneak edge guard keeps it on the block instead
             currentState.setInput(Input.MOVE_FORWARD, false);
             currentState.setInput(Input.SPRINT, false);
-            if (coast > left + 0.5) currentState.setInput(Input.MOVE_BACK, true);
         }
+    }
+
+    /**
+     * On a 1-wide path: sneak where falling off is near. Vanilla sneaking never steps off a block
+     * edge, whatever the momentum - at SkyBlock speed the momentum (0.57 blocks a tick, ~3 ticks to
+     * turn) carried the bot off at corners and after landings. Only where needed: a corner or an
+     * edge within the stopping distance at this speed, or drifting sideways.
+     */
+    private void edgeGuard() {
+        if (dest.y < src.y) sneakUntilTick = -1; // going down on purpose: never sneak (it stops at the edge)
+        if (!Baritone.settings().sneakEdgeGuard.value || currentState.getStatus() != MovementStatus.RUNNING
+                || dest.y < src.y
+                || !ctx.player().onGround()
+                || !(this instanceof baritone.pathing.movement.movements.MovementTraverse
+                || this instanceof baritone.pathing.movement.movements.MovementDiagonal
+                || this instanceof baritone.pathing.movement.movements.MovementAscend
+                || this instanceof baritone.pathing.movement.movements.MovementDescend)
+                ) {
+            return;
+        }
+        net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
+        double speed = Math.hypot(v.x, v.z);
+        if (speed < 0.12) return;
+        if (!narrowHere()) {
+            // a wider path: only the sideways slide towards an open edge counts (big course: after
+            // landings and corners the momentum carried the bot sideways off 2-3 wide paths)
+            int ddx = dest.x - src.x, ddz = dest.z - src.z;
+            double l = Math.sqrt(ddx * ddx + ddz * ddz);
+            if (l == 0) return;
+            counterStrafe(p, v, ddx / l, ddz / l);
+            return;
+        }
+        int dx = dest.x - src.x, dz = dest.z - src.z;
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len == 0) return;
+        double ux = dx / len, uz = dz / len;
+        double lateral = Math.abs(v.x * -uz + v.z * ux);
+        double left = Math.hypot(dest.x + 0.5 - p.x, dest.z + 0.5 - p.z);
+        // ticks until a new direction / a stop takes hold (calibrated on the speed course, level 12)
+        double stopping = speed * Baritone.settings().edgeGuardTicks.value + 0.3;
+        float dirYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        boolean turnAhead = nextYaw != null && Math.abs(net.minecraft.util.Mth.wrapDegrees(nextYaw - dirYaw)) > 40f
+                && left < stopping;
+        // a stop ahead (path end / dead end) needs the whole slide: friction alone carries
+        // speed / (1 - 0.546), plus this tick
+        double stopAt = stopDistance();
+        boolean edgeAhead = !Double.isNaN(stopAt) && stopAt < speed / (1 - 0.546) + speed + 0.3;
+        int now = ctx.player().tickCount;
+        // the player sneaks only where he has to stay on exactly these blocks: a tight corner (over
+        // 60 degrees) or an edge / dead end on a 1-wide path - never on a straight
+        boolean tightTurn = turnAhead && Math.abs(net.minecraft.util.Mth.wrapDegrees(nextYaw - dirYaw)) > 60f;
+        counterStrafe(p, v, ux, uz);
+        if (tightTurn || edgeAhead) {
+            if (now > sneakUntilTick) sneakUntilTick = now + 10; // once on: at least half a second
+        }
+        if (now <= sneakUntilTick) {
+            currentState.setInput(Input.SNEAK, true);
+            currentState.setInput(Input.SPRINT, false);
+        }
+    }
+
+    /**
+     * Sliding sideways towards an open edge: a short tap of A / D against it (the player's way:
+     * strafe ~10 % of the time, no sneaking on straights).
+     */
+    private void counterStrafe(net.minecraft.world.phys.Vec3 p, net.minecraft.world.phys.Vec3 v, double ux, double uz) {
+        if (!lateralDriftOffFloor(p, v, ux, uz)) return;
+        double lat = v.x * -uz + v.z * ux; // + = drifting to the right of the move
+        currentState.setInput(Input.SPRINT, false);
+        currentState.setInput(lat > 0 ? Input.MOVE_LEFT : Input.MOVE_RIGHT, true);
+    }
+
+    /**
+     * Where the sideways part of the momentum carries us (ground friction: speed / (1 - 0.546))
+     * has no floor under any corner of the body: we would slide off the side.
+     */
+    private boolean lateralDriftOffFloor(net.minecraft.world.phys.Vec3 p, net.minecraft.world.phys.Vec3 v,
+                                         double ux, double uz) {
+        double lat = v.x * -uz + v.z * ux;
+        if (Math.abs(lat) < 0.04) return false;
+        double reach = lat / (1 - 0.546);
+        double ex = p.x + -uz * reach, ez = p.z + ux * reach;
+        int fy = (int) Math.floor(p.y - 0.01) - 1;
+        for (double ox : new double[]{-0.3, 0.3}) {
+            for (double oz : new double[]{-0.3, 0.3}) {
+                int bx = (int) Math.floor(ex + ox), bz = (int) Math.floor(ez + oz);
+                if (MovementHelper.canWalkOn(ctx, new BetterBlockPos(bx, fy, bz))
+                        || MovementHelper.canWalkOn(ctx, new BetterBlockPos(bx, fy + 1, bz))) {
+                    return false; // some floor stays under the body
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Edge guard: sneak until this player tick (shared by the moves, no flicker between them). */
+    private static int sneakUntilTick = -1;
+
+    /**
+     * Slow down for a change of direction when the floor beyond the corner ends. At boosted
+     * speed, even a switch from a straight step to a diagonal can carry us over that edge.
+     */
+    private void cornerBrake() {
+        if (nextYaw == null || !nextIsWalk || currentState.getStatus() != MovementStatus.RUNNING
+                || !ctx.player().onGround()
+                || !(this instanceof baritone.pathing.movement.movements.MovementTraverse
+                || this instanceof baritone.pathing.movement.movements.MovementDiagonal)) {
+            return;
+        }
+        int dx = dest.x - src.x, dz = dest.z - src.z;
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len == 0) return;
+        float dirYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        if (Math.abs(net.minecraft.util.Mth.wrapDegrees(nextYaw - dirYaw)) < 45f) return;
+        int sx = Integer.signum(dx), sz = Integer.signum(dz);
+        int floorBeyond = 0;
+        for (int k = 1; k <= 3; k++) {
+            if (!MovementHelper.canWalkOn(ctx, new BetterBlockPos(dest.x + sx * k, dest.y - 1, dest.z + sz * k))) break;
+            floorBeyond++;
+        }
+        if (floorBeyond >= 3) return; // room enough
+        net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
+        double ux = dx / len, uz = dz / len;
+        double along = v.x * ux + v.z * uz;
+        if (along <= 0.08) return;
+        double left = (dest.x + 0.5 - p.x) * ux + (dest.z + 0.5 - p.z) * uz;
+        double room = left + 0.5 + floorBeyond + 0.2; // to the outer edge (the body may hang 0.3 over)
+        double coast = along / (1 - 0.546) + along;
+        if (coast > room) {
+            currentState.setInput(Input.MOVE_FORWARD, false);
+            currentState.setInput(Input.SPRINT, false);
+            if (coast > room + 0.4) currentState.setInput(Input.SNEAK, true);
+        }
+    }
+
+    /**
+     * Where would we stop if we let go now (ground friction: speed / (1 - 0.546))? If that point
+     * has no floor under the body and the path does not go over an edge on purpose, take W and
+     * sprint off - and sneak when it is close. On straights the stop point is on the path, so
+     * this only acts before corners and edges (the player slows down there too).
+     */
+    private void momentumGuard() {
+        if (currentState.getStatus() != MovementStatus.RUNNING || !ctx.player().onGround() || !nextIsWalk
+                || dest.y < src.y
+                || !(this instanceof baritone.pathing.movement.movements.MovementTraverse
+                || this instanceof baritone.pathing.movement.movements.MovementDiagonal
+                || this instanceof baritone.pathing.movement.movements.MovementAscend)) {
+            return;
+        }
+        net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
+        double speed = Math.hypot(v.x, v.z);
+        if (speed < 0.15) return;
+        double coast = speed / (1 - 0.546) + speed;
+        double ux = v.x / speed, uz = v.z / speed;
+        if (supportedAt(p.x + ux * coast, p.y, p.z + uz * coast)) return;
+        currentState.setInput(Input.MOVE_FORWARD, false);
+        currentState.setInput(Input.SPRINT, false);
+        if (!supportedAt(p.x + ux * coast * 0.6, p.y, p.z + uz * coast * 0.6)) {
+            currentState.setInput(Input.SNEAK, true);
+        }
+    }
+
+    /** Some floor (this height, a step up or down) under a corner of the body at x, z. */
+    private boolean supportedAt(double x, double y, double z) {
+        int fy = (int) Math.floor(y - 0.01) - 1;
+        for (double ox : new double[]{-0.3, 0.3}) {
+            for (double oz : new double[]{-0.3, 0.3}) {
+                int bx = (int) Math.floor(x + ox), bz = (int) Math.floor(z + oz);
+                for (int dy = -1; dy <= 1; dy++) {
+                    if (MovementHelper.canWalkOn(ctx, new BetterBlockPos(bx, fy + dy, bz))) return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** No floor beside the move (left and right of start and end): a 1-wide path. */
@@ -283,9 +513,15 @@ public abstract class Movement implements IMovement, MovementHelper {
         return true;
     }
 
-    /** Turn style 2: near the end of a walking move, aim part of the way towards the next one. */
+    /**
+     * Near the end of a walking move, aim part of the way towards the next one. Turn style 2 does
+     * it within {@code preTurnDistance}; at speed (Air Client) it is always on, adaptive: the turn
+     * starts {@code turnAnticipationTicks} of travel at the current speed before the corner, so
+     * the new direction has taken hold when we get there (instead of sliding past the corner).
+     */
     private void preTurn() {
-        if (Baritone.settings().turnStyle.value != 2 || nextYaw == null
+        if (carrot != null) return;
+        if (nextYaw == null
                 || currentState.getStatus() != MovementStatus.RUNNING
                 || currentState.getTarget().hasToForceRotations()
                 || !(this instanceof baritone.pathing.movement.movements.MovementTraverse
@@ -295,12 +531,34 @@ public abstract class Movement implements IMovement, MovementHelper {
         }
         double dx = dest.x + 0.5 - ctx.player().position().x, dz = dest.z + 0.5 - ctx.player().position().z;
         double left = Math.sqrt(dx * dx + dz * dz);
-        double within = Math.max(0.2, Baritone.settings().preTurnDistance.value);
+        net.minecraft.world.phys.Vec3 v = ctx.player().getDeltaMovement();
+        double speed = Math.hypot(v.x, v.z);
+        double anticipate = speed > 0.2 && ctx.player().onGround()
+                ? speed * Math.max(0, Baritone.settings().turnAnticipationTicks.value) : 0;
+        // only into a walking corner: turning in before a jump turned the run-up (and the flight)
+        // away from the jump - it fell short (speed course, 400 %)
+        if (Baritone.settings().turnTimeAnticipation.value && ctx.player().onGround() && nextIsWalk) {
+            // the turn takes |angle| / (degrees per tick) ticks: start that many ticks of travel early
+            Rotation now = currentState.getTarget().getRotation().get();
+            float angle = Math.abs(net.minecraft.util.Mth.wrapDegrees(nextYaw - now.getYaw()));
+            float perTick = Math.max(1f, Baritone.settings().maxYawChangePerTick.value);
+            int turnTicks = Baritone.settings().humanTurn.value
+                    ? LookBehavior.humanTurnTicks(angle, perTick)
+                    : (int) Math.ceil(angle / perTick);
+            if (angle > 15f) anticipate = Math.max(anticipate, speed * turnTicks);
+        }
+        double within = Baritone.settings().turnStyle.value == 2
+                ? Math.max(Math.max(0.2, Baritone.settings().preTurnDistance.value), anticipate)
+                : anticipate;
+        if (within <= 0.2 || narrowHere() && edgeAfterDest()) {
+            return; // slow, or the last block of a 1-wide path: turn on the block as before
+        }
         if (left >= within) {
             return;
         }
         Rotation r = currentState.getTarget().getRotation().get();
-        float share = (float) (1.0 - left / within) * 0.5f; // at the corner: half way round
+        // at the corner: round (turn timing) / half way round (turn style 2)
+        float share = (float) (1.0 - left / within) * (Baritone.settings().turnTimeAnticipation.value ? 1.0f : 0.5f);
         float yaw = r.getYaw() + net.minecraft.util.Mth.wrapDegrees(nextYaw - r.getYaw()) * share;
         currentState.setTarget(new MovementState.MovementTarget(new Rotation(yaw, r.getPitch()), false));
     }
@@ -391,8 +649,47 @@ public abstract class Movement implements IMovement, MovementHelper {
     /** Air Client: yaw of the movement after this one (turn style 2 turns towards it early), or null. */
     private Float nextYaw;
 
+    /** Air Client: path length after this movement up to the goal (NaN: the path goes on). */
+    private double remainingAfter = Double.NaN;
+
+    /** Air Client: the next move is plain walking (no jump / drop / warp). */
+    private boolean nextIsWalk;
+    private boolean stopAtDestination;
+
+    public void setStopAtDestination(boolean stop) {
+        stopAtDestination = stop;
+    }
+
+    public void setNextIsWalk(boolean walk) {
+        this.nextIsWalk = walk;
+    }
+
+    public void setRemainingAfter(double remaining) {
+        this.remainingAfter = remaining;
+    }
+
+    /**
+     * Distance to where we have to stop (the end of a path that ends in the goal, or a dead end
+     * after this movement), NaN when there is none ahead.
+     */
+    private double stopDistance() {
+        net.minecraft.world.phys.Vec3 p = ctx.player().position();
+        double left = Math.hypot(dest.x + 0.5 - p.x, dest.z + 0.5 - p.z);
+        if (stopAtDestination) return left;
+        if (!Double.isNaN(remainingAfter)) return left + remainingAfter;
+        // an edge only counts when the path does not go over it on purpose (a planned drop / jump:
+        // braking or sneaking there kept the bot from walking off - stuck at every drop)
+        return edgeAfterDest() && nextIsWalk ? left : Double.NaN;
+    }
+
     public void setNextYaw(Float nextYaw) {
         this.nextYaw = nextYaw;
+    }
+
+    protected final boolean turnsAtDestination() {
+        if (nextYaw == null) return false;
+        float yaw = (float) Math.toDegrees(Math.atan2(src.x - dest.x, dest.z - src.z));
+        return Math.abs(net.minecraft.util.Mth.wrapDegrees(nextYaw - yaw)) > 45f;
     }
 
     protected boolean prepared(MovementState state) {

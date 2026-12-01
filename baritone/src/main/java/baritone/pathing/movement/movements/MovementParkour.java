@@ -17,6 +17,7 @@
 
 package baritone.pathing.movement.movements;
 
+import baritone.pathing.movement.WalkReach;
 import baritone.Baritone;
 import baritone.api.IBaritone;
 import baritone.api.pathing.movement.MovementStatus;
@@ -74,7 +75,9 @@ public class MovementParkour extends Movement {
             return;
         }
         BlockState adj = context.get(x + xDiff, y - 1, z + zDiff);
-        if (MovementHelper.canWalkOn(context, x + xDiff, y - 1, z + zDiff, adj)) { // don't parkour if we could just traverse (for now)
+        // Climbable blocks can be used by a climb move, but do not support a horizontal step.
+        if (MovementHelper.canWalkOn(context, x + xDiff, y - 1, z + zDiff, adj)
+                && !MovementHelper.isClimbable(adj.getBlock())) {
             // second most common case -- we could just traverse not parkour
             return;
         }
@@ -134,6 +137,9 @@ public class MovementParkour extends Movement {
                     res.y = y + 1;
                     res.z = destZ;
                     res.cost = i * SPRINT_ONE_BLOCK_COST + context.jumpPenalty;
+                    if (i >= 2 && WalkReach.shortcut(context, x, y, z, destX, y + 1, destZ)) {
+                        res.cost = COST_INF; // a shortcut across a turn: walk it
+                    }
                     return;
                 }
                 break;
@@ -143,7 +149,8 @@ public class MovementParkour extends Movement {
             BlockState landingOn = context.bsi.get0(destX, y - 1, destZ);
             // farmland needs to be canWalkOn otherwise farm can never work at all, but we want to specifically disallow ending a jump on farmland haha
             // frostwalker works here because we can't jump from possibly unfrozen water
-            if ((landingOn.getBlock() != Blocks.FARMLAND && MovementHelper.canWalkOn(context, destX, y - 1, destZ, landingOn))
+            if ((landingOn.getBlock() != Blocks.FARMLAND && !MovementHelper.isClimbable(landingOn.getBlock())
+                    && MovementHelper.canWalkOn(context, destX, y - 1, destZ, landingOn))
                     || (Math.min(16, context.frostWalker + 2) >= i && MovementHelper.canUseFrostWalker(context, landingOn))
             ) {
                 if (checkOvershootSafety(context.bsi, destX + xDiff, y, destZ + zDiff)) {
@@ -151,6 +158,9 @@ public class MovementParkour extends Movement {
                     res.y = y;
                     res.z = destZ;
                     res.cost = costFromJumpDistance(i) + context.jumpPenalty;
+                    if (i >= 2 && WalkReach.shortcut(context, x, y, z, destX, y, destZ)) {
+                        res.cost = COST_INF; // a shortcut across a turn: walk it
+                    }
                     return;
                 }
                 break;
@@ -248,6 +258,29 @@ public class MovementParkour extends Movement {
         return state.getStatus() != MovementStatus.RUNNING;
     }
 
+    /** The run-up step back before a long parkour jump from a standstill is done. */
+    private boolean backedUp;
+    private int backTicks;
+
+    @Override
+    public void reset() {
+        super.reset();
+        backedUp = false;
+        backTicks = 0;
+    }
+
+    /** At the current speed the player is off the take-off block after this tick's move. */
+    private boolean lastTickOnBlock() {
+        net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
+        int dx = direction.getStepX(), dz = direction.getStepZ();
+        double along = (p.x - (src.x + 0.5)) * dx + (p.z - (src.z + 0.5)) * dz;
+        double speed = v.x * dx + v.z * dz;
+        if (speed < 0.2) {
+            return false; // normal speed: the usual take-off below works
+        }
+        return along + speed > 0.8 - 0.05;
+    }
+
     @Override
     public MovementState updateState(MovementState state) {
         super.updateState(state);
@@ -279,6 +312,48 @@ public class MovementParkour extends Movement {
                 return state;
             }
         }
+        if (!ctx.player().onGround() && Baritone.settings().sneakEdgeGuard.value
+                && ctx.player().getDeltaMovement().y < 0 && ctx.player().position().y - dest.y < 1.2) {
+            state.setInput(Input.SNEAK, true); // landing: vanilla sneaking keeps us on the block
+        }
+        if (dist >= 3 && ctx.playerFeet().equals(src) && ctx.player().onGround()) {
+            // Air Client: a long parkour jump from a standstill (right after a landing) fell short:
+            // step back to the far side of the block first, then run up
+            net.minecraft.world.phys.Vec3 p = ctx.player().position(), v = ctx.player().getDeltaMovement();
+            int dx = direction.getStepX(), dz = direction.getStepZ();
+            double along = (p.x - (src.x + 0.5)) * dx + (p.z - (src.z + 0.5)) * dz;
+            double forward = v.x * dx + v.z * dz;
+            // at most 8 ticks and never against something behind us (S held against a wall); stop
+            // pressing S once the slide alone ends at the back of the block - it slid off the block
+            // into the move before, which then started over (loop at a big-course gap)
+            double stopsAt = along + Math.min(0, forward) / (1 - 0.546);
+            if (forward < 0.12 && !backedUp && stopsAt > -0.3 && backTicks++ < 8
+                    && !ctx.player().horizontalCollision) {
+                state.setInput(Input.MOVE_FORWARD, false);
+                state.setInput(Input.SPRINT, false);
+                state.setInput(Input.MOVE_BACK, true);
+                return state;
+            }
+            backedUp = true;
+        }
+        if (ctx.playerFeet().equals(src) && ctx.player().onGround() && dist >= 2 && !lastTickOnBlock()) {
+            // Air Client: sideways momentum from the turn before: steer it out before the jump
+            // (jumping with it flew diagonally past the landing - big course, turn + gap)
+            net.minecraft.world.phys.Vec3 v = ctx.player().getDeltaMovement();
+            int jx = direction.getStepX(), jz = direction.getStepZ();
+            double lat = v.x * -jz + v.z * jx; // + = to the right of the jump
+            if (Math.abs(lat) > 0.08) {
+                state.setInput(lat > 0 ? Input.MOVE_LEFT : Input.MOVE_RIGHT, true);
+                return state;
+            }
+        }
+        if (Baritone.settings().parkourLastTickJump.value
+                && ctx.playerFeet().equals(src) && ctx.player().onGround() && lastTickOnBlock()) {
+            // Air Client: the next tick at this speed already leaves the block (the body is on it
+            // up to 0.8 from its centre): jump now. Waiting until the feet are over the gap missed
+            // the take-off at SkyBlock speed (0.57 blocks a tick: from on the block to falling).
+            return state.setInput(Input.JUMP, true);
+        }
         if (ctx.playerFeet().equals(dest)) {
             Block d = BlockStateInterface.getBlock(ctx, dest);
             if (d == Blocks.VINE || d == Blocks.LADDER) {
@@ -286,7 +361,7 @@ public class MovementParkour extends Movement {
                 // but i did it anyway
                 return state.setStatus(MovementStatus.SUCCESS);
             }
-            if (ctx.player().position().y - ctx.playerFeet().getY() < 0.094) { // lilypads
+            if (ctx.player().onGround() && ctx.player().position().y - ctx.playerFeet().getY() < 0.094) { // lilypads
                 state.setStatus(MovementStatus.SUCCESS);
             }
         } else if (!ctx.playerFeet().equals(src)) {

@@ -298,6 +298,7 @@ public class Trader {
      * this priority) or the lowballing bot (see {@link #holdGuiFor}).
      */
     public boolean isAhPriority() {
+        if (com.coflnet.ahflipper.NpcFlipper.ownsGui()) return true;
         if (System.currentTimeMillis() < guiHoldUntil) {
             return true;
         }
@@ -349,6 +350,7 @@ public class Trader {
      * (SignInput is shared) and closed its price sign.
      */
     private void handOverGui() {
+        if (com.coflnet.ahflipper.NpcFlipper.ownsGui()) return;
         traderOwnsGui = false;
         SignInput.clear();
         flowStartAt = 0;
@@ -389,6 +391,7 @@ public class Trader {
      * 100 ms during the priority and used to close the AH price sign).
      */
     public void closeBazaarGui() {
+        if (com.coflnet.ahflipper.NpcFlipper.ownsGui()) return;
         for (int i = 0; i < 3 && hasBazaarContainer(); i++) {
             ScreenUtil.closeCurrentScreen();
             ScreenUtil.sleep(10);
@@ -1375,6 +1378,7 @@ public class Trader {
     }
 
     private boolean placeBuyOrder(Trade trade, FlipAnalyzer.FlipPlan plan) {
+        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(plan.productId)) return false;
         checkStop();
         if (BazaarDailyLimit.reached()) {
             return false;
@@ -1633,6 +1637,7 @@ public class Trader {
                 break;
             }
             String name = ItemNames.displayName(productId);
+            if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(productId)) continue;
             if (skip.contains(productId)) {
                 log("Item-Modus: " + name + " hat schon eine Order / ist gesperrt");
                 continue;
@@ -2893,6 +2898,8 @@ public class Trader {
     }
 
     private boolean createSellOfferFromInventory(Trade trade, MarketData data) {
+        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.productId)
+                || com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.displayName)) return false;
         checkStop();
         if (sellPendingSince == 0) {
             sellPendingSince = System.currentTimeMillis();
@@ -3197,6 +3204,8 @@ public class Trader {
             return null;
         }
         String tag = com.coflnet.ahflipper.AhItem.fromStack(stack).tag;
+        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(tag)
+                || com.coflnet.ahflipper.NpcFlipper.isReservedItem(stack.getHoverName().getString())) return null;
         if (tag != null && !tag.isBlank() && data.products.containsKey(tag)) {
             return tag;
         }
@@ -3312,7 +3321,7 @@ public class Trader {
     }
 
     public synchronized void onChatEvent(BazaarChatEvent event) {
-        if (event == null) {
+        if (event == null || com.coflnet.ahflipper.NpcFlipper.isReservedItem(event.item)) {
             return;
         }
         if (event.type == BazaarChatEvent.Type.DAILY_SELL_LIMIT) {

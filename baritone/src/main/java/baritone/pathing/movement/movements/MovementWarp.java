@@ -9,6 +9,7 @@ import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Movement;
+import baritone.pathing.movement.RouteSafety;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
 import baritone.utils.pathing.MutableMoveResult;
@@ -44,9 +45,6 @@ public class MovementWarp extends Movement {
 
     public static volatile Executor executor;
     private boolean started;
-    private long startedAt;
-    private int attempts;
-    private long idleSince;
 
     public final Kind kind;
     /** Look direction of the warp (yaw / pitch in degrees, Minecraft convention). */
@@ -78,36 +76,22 @@ public class MovementWarp extends Movement {
         if (ex == null) return state.setStatus(MovementStatus.UNREACHABLE);
         if (!started) {
             if (!ex.execute(kind, yaw, pitch, dest.x, dest.y, dest.z)) {
+                RouteSafety.reject(ctx.world(), src, dest);
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
             started = true;
-            startedAt = System.currentTimeMillis();
         }
-        if (ex.busy()) {
-            idleSince = 0;
-            return state.setStatus(MovementStatus.RUNNING);
-        }
-        double dist = ctx.player().position().distanceTo(
-                new net.minecraft.world.phys.Vec3(dest.x + 0.5, dest.y, dest.z + 0.5));
-        if (dist < 2.0) return state.setStatus(MovementStatus.SUCCESS);
-        // Air Client: the warp is over (or was dropped quietly) and we are not there. The server's
-        // teleport can come a moment late; after that try once more, then give up so the path is
-        // planned again. Waiting 8 s here was the bot standing at the Forge for 100 ticks per warp.
-        long now = System.currentTimeMillis();
-        if (idleSince == 0) idleSince = now;
-        if (now - idleSince > 600L) {
-            if (attempts < 1) {
-                attempts++;
-                started = false;
-                idleSince = 0;
-                return state.setStatus(MovementStatus.RUNNING);
-            }
-            return state.setStatus(MovementStatus.UNREACHABLE);
-        }
-        if (now - startedAt > 8_000L) {
-            return state.setStatus(MovementStatus.UNREACHABLE);
-        }
-        return state.setStatus(MovementStatus.RUNNING);
+        if (ex.busy()) return state.setStatus(MovementStatus.RUNNING);
+        boolean arrived = ctx.player().position().closerThan(
+                new net.minecraft.world.phys.Vec3(dest.x + 0.5, dest.y, dest.z + 0.5), 2.0);
+        if (!arrived) RouteSafety.reject(ctx.world(), src, dest);
+        return state.setStatus(arrived ? MovementStatus.SUCCESS : MovementStatus.UNREACHABLE);
+    }
+
+    @Override
+    public void reset() {
+        super.reset();
+        started = false;
     }
 
     public static MovementWarp createPoint(CalculationContext context, BetterBlockPos src, int nth) {

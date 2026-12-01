@@ -118,7 +118,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                     continue;
                 }
                 res.reset();
-                moves.apply(calcContext, currentNode.x, currentNode.y, currentNode.z, res);
+                baritone.pathing.movement.RouteSafety.apply(moves, calcContext, currentNode.x, currentNode.y, currentNode.z, res);
                 numMovementsConsidered++;
                 double actionCost = res.cost;
                 if (actionCost >= ActionCosts.COST_INF) {

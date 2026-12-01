@@ -82,6 +82,14 @@ public final class AStarPathfinder {
         /** Top of every collision surface in this column between {@code minY} and {@code maxY}. */
         List<Double> surfaces(int x, int z, double minY, double maxY);
 
+        default List<Double> surfacesAt(double x, double z, double minY, double maxY) {
+            return surfaces((int) Math.floor(x), (int) Math.floor(z), minY, maxY);
+        }
+
+        default boolean supports(double x, double z, double floorY) {
+            return !surfacesAt(x, z, floorY - 0.06, floorY + 0.06).isEmpty();
+        }
+
         default boolean passable(int x, int y, int z) {
             return inBounds(x, y, z) && !solid(x, y, z);
         }
@@ -128,18 +136,30 @@ public final class AStarPathfinder {
     private final World world;
     private final Settings settings;
     private final WarpProvider warps;
+    private final int maxGapJump;
 
     public AStarPathfinder(World world, Settings settings) {
         this(world, settings, WarpProvider.NONE);
     }
 
     public AStarPathfinder(World world, Settings settings, WarpProvider warps) {
+        this(world, settings, warps, 3);
+    }
+
+    public AStarPathfinder(World world, Settings settings, WarpProvider warps, int maxGapJump) {
         this.world = world;
         this.settings = settings;
         this.warps = warps == null ? WarpProvider.NONE : warps;
+        this.maxGapJump = maxGapJump;
     }
 
+    record Transition(Node from, Node to, Kind kind) {}
+
     public Path find(double startX, double startY, double startZ, Goal goal) {
+        return find(startX, startY, startZ, goal, Set.of());
+    }
+
+    Path find(double startX, double startY, double startZ, Goal goal, Set<Transition> failed) {
         int sx = (int) Math.floor(startX);
         int sz = (int) Math.floor(startZ);
         Node start = startNode(sx, sz, startY);
@@ -168,10 +188,11 @@ public final class AStarPathfinder {
             for (Edge edge : neighbours(current.node, goal)) {
                 Node key = edge.to;
                 if (closed.contains(key)) continue;
+                if (!failed.isEmpty() && failed.contains(new Transition(current.node, key, edge.kind))) continue;
                 double g = current.g + edge.cost;
                 if (g >= best.getOrDefault(key, Double.MAX_VALUE) - 1.0E-6) continue;
                 best.put(key, g);
-                parent.put(key, new Edge(current.node, edge.kind, edge.cost));
+                parent.put(key, new Edge(current.node, edge.kind, edge.cost, edge.warp));
                 open.add(new Open(edge.to, g, g + heuristic(edge.to, goal)));
             }
         }
@@ -200,7 +221,7 @@ public final class AStarPathfinder {
         List<Edge> out = new ArrayList<>();
         double fromY = from.y();
         double minY = fromY - settings.maxDrop() - 0.01;
-        double maxY = fromY + settings.maxJump() + 0.01;
+        double maxY = fromY + Math.max(settings.maxJump(), settings.maxStep()) + 0.01;
         for (int[] dir : DIRS) {
             int x = from.x + dir[0];
             int z = from.z + dir[1];
@@ -209,15 +230,24 @@ public final class AStarPathfinder {
             List<Double> surfaces = world.surfaces(x, z, minY, maxY);
             for (double top : surfaces) {
                 double rise = top - fromY;
-                if (rise > settings.maxJump() + 1.0E-6) continue;
+                if (rise > Math.max(settings.maxJump(), settings.maxStep()) + 1.0E-6) continue;
                 if (rise < -settings.maxDrop() - 1.0E-6) continue;
                 if (!world.standable(x + 0.5, z + 0.5, top)) continue;
                 if (diagonal && !cornerClear(from, x, z, top, rise)) continue;
                 Kind kind;
                 double cost = diagonal ? settings.diagonalCost() : settings.walkCost();
                 if (rise > settings.maxStep() + 1.0E-6) {
+                    // Leave enough clearance to lift the body alongside the ledge.
+                    boolean clear = true;
+                    for (double lift = 0.5; lift <= rise; lift += 0.5) {
+                        if (!world.bodyClear(from.x + 0.5, from.z + 0.5, fromY + lift)) {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if (!clear) continue;
                     kind = Kind.JUMP;
-                    cost += settings.jumpCost() + Math.max(0, rise - 1.0) * 4.0;
+                    cost += settings.jumpCost() + Math.pow(Math.max(0, rise - 1.0), 2) * settings.walkCost() + landingPenalty(x, z, top);
                 } else if (rise < -settings.maxStep() - 1.0E-6) {
                     kind = Kind.DROP;
                     cost += -rise * settings.dropCost();
@@ -228,9 +258,9 @@ public final class AStarPathfinder {
                 out.add(new Edge(to, kind, cost));
             }
         }
-        // Precision jumps over a gap: 2 or 3 columns with no floor in between.
+        // Candidate landing areas across gaps. The executor checks the launch with live physics.
         for (int[] dir : CARDINALS) {
-            for (int len = 2; len <= 3; len++) {
+            for (int len = 2; len <= maxGapJump; len++) {
                 boolean gapClear = true;
                 for (int l = 1; l < len; l++) {
                     int gx = from.x + dir[0] * l, gz = from.z + dir[1] * l;
@@ -255,7 +285,7 @@ public final class AStarPathfinder {
                     Node to = new Node(tx, (int) Math.round(bestTop * 2.0), tz);
                     double rise = bestTop - fromY;
                     out.add(new Edge(to, Kind.JUMP,
-                            settings.jumpCost() + 4.0 * len + Math.abs(rise) * 3.0));
+                            settings.jumpCost() + 4.0 * len + Math.abs(rise) * 3.0 + landingPenalty(tx, tz, bestTop)));
                 }
             }
         }
@@ -263,6 +293,14 @@ public final class AStarPathfinder {
             if (warp != null && warp.cost() < Double.POSITIVE_INFINITY) out.add(warp);
         }
         return out;
+    }
+
+    private double landingPenalty(int x, int z, double floor) {
+        int exposed = 0;
+        for (int[] dir : CARDINALS) {
+            if (world.surfaces(x + dir[0], z + dir[1], floor - 0.6, floor + 0.6).isEmpty()) exposed++;
+        }
+        return exposed * settings.walkCost() * 0.5;
     }
 
     private boolean cornerClear(Node from, int x, int z, double top, double rise) {

@@ -2,14 +2,14 @@
 
 Builds the Dwarven Mines travel map from the Interaction Logger recordings ("Google Maps" style):
 
-* Stations: every place the player stood (from all recordings) is grouped on a ~4 block grid and
+* Stations: every place the player stood (from all recordings) is grouped on a ~3 block grid and
   put on the real floor (from the recorded blocks). They are clean points, not the wobbly line
   that was walked.
 * Links between stations, checked against the recorded blocks:
   - walk: a straight walkable line (floor all the way, head room, steps up to one block, drops ok)
   - tp: an AOTV teleport along a free straight line that lands on the station (5-12 blocks)
-  - ew: an etherwarp onto the station's floor block that the eye can see (going up, or far)
   - plus every station-to-station move that was really done in a recording (walk or tp)
+  - no etherwarp points and no etherwarp links: those routes were unreliable
 * Dijkstra over these links (in the client) then picks the quickest mix of walking and warps.
 """
 import glob
@@ -27,17 +27,16 @@ DIR = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.expanduser("~")
 FMT = re.compile(r"§.")
 PUA = re.compile(r"[-⏣]")
 
-GRID = 4.0
+GRID = 3.0
 EYE = 1.62
 TP_REACH = 12.0
 TP_MIN = 5.0
-EW_MAX = 40.0
 WALK_LINK = 9.0
+LINK_SCAN = max(WALK_LINK, TP_REACH + 1.0)
 
 # costs in seconds
 WALK_SPEED = 4.6
 TP_COST = 0.55
-EW_COST = 1.25
 
 
 def kind_of(name):
@@ -65,7 +64,7 @@ def area_of(lines):
 
 # ------------------------------------------------------------------ load everything
 blocks = {}          # (x,y,z) -> kind
-ew_points = []       # recordings "ew1", "ew2" ...: the player stands on a block that is a great etherwarp target
+block_names = {}     # (x,y,z) -> real palette name (Mithril/Titanium detection)
 mining_centers = []  # recordings "mining pos ...": the middle of a good mining area
 known = set()        # 2x2 columns near any recorded point (voxels there were scanned)
 ground_points = []   # (x, y, z, area)
@@ -78,11 +77,8 @@ for fn in sorted(glob.glob(os.path.join(DIR, "*.json"))):
     if not any(a.split(" / ")[0] == "dwarven mines" for a in d.get("areas", [])):
         continue
     name = d.get("name", "").lower().strip()
-    if re.fullmatch(r"ew ?\d*", name) and d["path"]:
-        q = d["path"][-1]
-        # the block under the feet (a slab's top is half a block up)
-        ew_points.append([math.floor(q[1]), math.floor(q[2] - 0.3), math.floor(q[3])])
-        continue
+    if re.fullmatch(r"ew ?\d*", name):
+        continue  # old etherwarp-target recordings are not part of the map any more
     if re.fullmatch(r"min\w* ?pos ?\d*", name) and d["path"]:
         q = d["path"][-1]
         mining_centers.append([round(q[1], 1), round(q[2], 1), round(q[3], 1)])
@@ -90,6 +86,7 @@ for fn in sorted(glob.glob(os.path.join(DIR, "*.json"))):
     pal = d["map"]["palette"]
     for x, y, z, i in d["map"]["blocks"]:
         blocks[(x, y, z)] = kind_of(pal[i])
+        block_names[(x, y, z)] = pal[i]
     events = d["events"]
     area_times = []
     for e in events:
@@ -192,6 +189,19 @@ for key, pts in cells.items():
         top = y  # floor not recorded: trust the recording
     areas = Counter(p[3] for p in pts if p[3])
     stations.append([round(sx, 2), round(top, 2), round(sz, 2), areas.most_common(1)[0][0] if areas else ""])
+# The same block can be reached from several recordings/cells after snapping to the floor.
+seen_stations = {}
+deduped = []
+for s in stations:
+    key = (round(s[0], 1), round(s[1], 1), round(s[2], 1))
+    if key in seen_stations:
+        idx = seen_stations[key]
+        if not deduped[idx][3] and s[3]:
+            deduped[idx][3] = s[3]
+        continue
+    seen_stations[key] = len(deduped)
+    deduped.append(s)
+stations = deduped
 print("stations", len(stations))
 
 sgrid = defaultdict(list)
@@ -280,30 +290,6 @@ def tp_ok(a, b):
     return land is not None and abs(land - by) < 1.1
 
 
-def ew_ok(a, b):
-    """Etherwarp from a onto the floor block of b: the line from the eye to its top is free."""
-    ax, ay, az = a[:3]
-    bx, by, bz = b[:3]
-    ex, ey, ez = ax, ay + EYE, az
-    tx, ty, tz = math.floor(bx) + 0.5, by - 0.02, math.floor(bz) + 0.5
-    d = math.dist((ex, ey, ez), (tx, ty, tz))
-    if d > EW_MAX or d < 4:
-        return False
-    target = (int(math.floor(bx)), int(math.floor(by - 0.5)), int(math.floor(bz)))
-    if not solid(*target):
-        return False
-    steps = int(d / 0.3)
-    for i in range(1, steps):
-        f = i / steps
-        px, py, pz = ex + (tx - ex) * f, ey + (ty - ey) * f, ez + (tz - ez) * f
-        if not is_known(px, pz):
-            return False
-        v = (int(math.floor(px)), int(math.floor(py)), int(math.floor(pz)))
-        if v != target and solid(*v):
-            return False
-    return True
-
-
 edges = {}
 
 
@@ -327,7 +313,7 @@ for p, q, tp in moves:
 
 checked = 0
 for a, s in enumerate(stations):
-    for d, b in near_stations(s[:3], EW_MAX):
+    for d, b in near_stations(s[:3], LINK_SCAN):
         if a == b:
             continue
         t = stations[b]
@@ -340,38 +326,17 @@ for a, s in enumerate(stations):
             add(a, b, 3, d / WALK_SPEED * 0.95 + max(0.0, dy) * 0.3 + (JUMP_PENALTY if up > 0.6 else 0.0))
         if TP_MIN <= d <= TP_REACH + 1 and tp_ok(s, t):
             add(a, b, 1, TP_COST)
-        if (dy >= 2.0 or d >= 14) and ew_ok(s, t):
-            # only computed from the blocks, never done: a bit dearer than a shown etherwarp
-            add(a, b, 2, EW_COST * 1.5 + d * 0.01)
 print("pairs checked", checked)
 
-# ------------------------------------------------------------------ the player's etherwarp points
-# Each one becomes a stop; every stop that can see its block gets a cheap etherwarp to it, so the
-# planner uses them whenever they are on the way.
-EW_POINT_COST = 0.45
-ew_links = 0
-for bx, by, bz in ew_points:
-    k = blocks.get((bx, by, bz))
-    top = by + (0.5 if k == "half" else 1.0)
-    i = len(stations)
-    stations.append([bx + 0.5, top, bz + 0.5, ""])
-    sgrid[(int((bx + 0.5) // 8), int((bz + 0.5) // 8))].append(i)
-    for d, j in near_stations(stations[i][:3], 45.0):
-        if j == i:
-            continue
-        if ew_ok(stations[j], stations[i]):
-            add(j, i, 2, EW_POINT_COST + d * 0.003)
-            ew_links += 1
-        if d <= 4.0:
-            add(i, j, 3 if walk_ok(stations[i], stations[j]) is not None else 0, d / WALK_SPEED)
-            add(j, i, 3 if walk_ok(stations[j], stations[i]) is not None else 0, d / WALK_SPEED)
-    # from the point on: what can be seen / walked from there like from any stop
-    for d, j in near_stations(stations[i][:3], EW_MAX):
-        if j != i and (stations[j][1] - top >= 2.0 or d >= 14) and ew_ok(stations[i], stations[j]):
-            add(i, j, 2, EW_COST * 1.5 + d * 0.01)
-        if j != i and TP_MIN <= d <= TP_REACH + 1 and tp_ok(stations[i], stations[j]):
-            add(i, j, 1, TP_COST)
-print("etherwarp points", len(ew_points), "links to them", ew_links)
+# Cleaner map: drop stations that no edge uses (old tours that only stood in a corner).
+used = set()
+for (a, b) in edges:
+    used.add(a)
+    used.add(b)
+remap = {old: new for new, old in enumerate(sorted(used))}
+stations = [stations[i] for i in sorted(used)]
+edges = {(remap[a], remap[b]): value for (a, b), value in edges.items()}
+print("used stations", len(stations))
 
 
 # ------------------------------------------------------------------ mining spots
@@ -390,16 +355,154 @@ for (area, _, _, _), pts in sorted(clusters.items(), key=lambda kv: -len(kv[1]))
                                               round(sum(p[2] for p in pts) / len(pts), 1)],
                   "blocks": len(pts)})
 
+# Every Mithril/Titanium block that can be mined: the block snapshots from the tours (only
+# exposed faces count) plus every position that was really mined. Titanium (polished_diorite)
+# counts as the Mithril block it replaced.
+ground_grid = defaultdict(list)
+for x, y, z, a in ground_points:
+    if a:
+        ground_grid[(math.floor(x / 8), math.floor(y / 8), math.floor(z / 8))].append((x, y, z, a))
+
+
+def area_near(x, y, z):
+    cx, cy, cz = math.floor(x / 8), math.floor(y / 8), math.floor(z / 8)
+    best = None
+    best_distance = 24.0
+    for dx in range(-3, 4):
+        for dy in range(-2, 3):
+            for dz in range(-3, 4):
+                for px, py, pz, a in ground_grid.get((cx + dx, cy + dy, cz + dz), ()):
+                    d = math.dist((x, y, z), (px, py, pz))
+                    if d < best_distance:
+                        best_distance = d
+                        best = a
+    return best or ""
+
+
+def exposed_block(x, y, z):
+    for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
+        name = block_names.get((x + dx, y + dy, z + dz))
+        if name is None or kind_of(name) == "pass":
+            return True
+    return False
+
+
+mithril_positions = set()
+for pos, name in block_names.items():
+    if name in MITHRIL and exposed_block(*pos):
+        mithril_positions.add(pos)
+mined_area = {}
+for area, x, y, z, block in mines:
+    if block in MITHRIL:
+        mithril_positions.add((x, y, z))
+        mined_area[(x, y, z)] = area or ""
+mithril_points = []
+for (x, y, z) in sorted(mithril_positions):
+    mithril_points.append([x, y, z, mined_area.get((x, y, z), area_near(x, y, z))])
+print("mithril points", len(mithril_points))
+
+# ------------------------------------------------------------------ best mining spots per area
+# 2-3 per area: a place to stand (a station, on the floor, reachable on the map) with as many
+# Mithril/Titanium blocks around it as possible, not far from the Forge (/warp forge start).
+import heapq
+
+adj = defaultdict(list)
+for (a, b), (m, c) in edges.items():
+    adj[a].append((b, c))
+FORGE = (0.5, 149.0, -68.5)
+forge_station = min(range(len(stations)), key=lambda i: math.dist(stations[i][:3], FORGE))
+cost_from_forge = {forge_station: 0.0}
+heap = [(0.0, forge_station)]
+while heap:
+    c, i = heapq.heappop(heap)
+    if c > cost_from_forge.get(i, 1e18):
+        continue
+    for j, w in adj[i]:
+        nc = c + w
+        if nc < cost_from_forge.get(j, 1e18):
+            cost_from_forge[j] = nc
+            heapq.heappush(heap, (nc, j))
+
+mgrid = defaultdict(list)
+for x, y, z, a in mithril_points:
+    mgrid[(x // 8, z // 8)].append((x, y, z, a))
+mined_set = {(x, y, z) for _, x, y, z, b in mines if b in MITHRIL}
+
+
+def visible_from(eye, block):
+    """The eye sees the block: the straight line to the nearest point of the block passes no other
+    solid recorded block. Blocks behind rock or under the floor (the other side of a wall) do not
+    count for a spot - the bot stood next to such a spot and dug into the wall."""
+    bx, by, bz = block
+    # nearest point of the block to the eye, pulled 0.05 into the block
+    tx = min(max(eye[0], bx + 0.05), bx + 0.95)
+    ty = min(max(eye[1], by + 0.05), by + 0.95)
+    tz = min(max(eye[2], bz + 0.05), bz + 0.95)
+    d = math.dist(eye, (tx, ty, tz))
+    steps = max(1, int(d / 0.2))
+    for k in range(1, steps):
+        f = k / steps
+        x, y, z = eye[0] + (tx - eye[0]) * f, eye[1] + (ty - eye[1]) * f, eye[2] + (tz - eye[2]) * f
+        cell = (math.floor(x), math.floor(y), math.floor(z))
+        if cell == (bx, by, bz):
+            return True
+        if not is_known(x, z):
+            return False
+        k2 = blocks.get(cell)
+        if k2 is not None and k2 != "pass":
+            return False
+    return True
+SPOT_RADIUS = 5.5
+candidates = defaultdict(list)
+for i, st in enumerate(stations):
+    if i not in cost_from_forge or not st[3]:
+        continue
+    sx, sy, sz = st[:3]
+    count = 0
+    mined_here = 0
+    for gx in range(int(sx // 8) - 1, int(sx // 8) + 2):
+        for gz in range(int(sz // 8) - 1, int(sz // 8) + 2):
+            for x, y, z, a in mgrid.get((gx, gz), ()):
+                if abs(y - (sy + 1)) > 5:
+                    continue
+                if math.dist((x + 0.5, y + 0.5, z + 0.5), (sx, sy + 1.6, sz)) <= SPOT_RADIUS                         and visible_from((sx, sy + EYE, sz), (x, y, z)):
+                    count += 1
+                    if (x, y, z) in mined_set:
+                        mined_here += 1
+    if count < 12:
+        continue
+    seconds = cost_from_forge[i]
+    # big and easy to reach: blocks count, a little more for blocks the player really mined there,
+    # less for every half minute of travel from the Forge
+    score = (count + mined_here) / (1.0 + seconds / 30.0)
+    candidates[st[3]].append((score, count, i))
+spots = []
+for area, items in sorted(candidates.items()):
+    items.sort(reverse=True)
+    chosen = []
+    for score, count, i in items:
+        if all(math.dist(stations[i][:3], stations[j][:3]) >= 16 for _, _, j in chosen):
+            chosen.append((score, count, i))
+        if len(chosen) == 3:
+            break
+    for score, count, i in chosen:
+        st = stations[i]
+        spots.append({"area": area, "pos": [st[0], st[1], st[2]], "blocks": count,
+                      "fromForge": round(cost_from_forge[i], 1)})
+print("best spots:")
+for s in spots:
+    print("  ", s)
+
 areas = sorted({s[3] for s in stations if s[3]})
 out = {
     "info": "Station map built from Interaction Logger recordings. nodes=[x,y,z,areaIndex] (feet on the floor), "
-            "edges=[from,to,mode,costSeconds] mode 0=walk (pathfinder) 1=teleport 2=etherwarp 3=straight walk",
-    "version": 2,
+            "edges=[from,to,mode,costSeconds] mode 0=walk (pathfinder) 1=teleport 3=straight walk",
+    "version": 4,
     "areas": areas,
     "nodes": [[s[0], s[1], s[2], areas.index(s[3]) if s[3] in areas else -1] for s in stations],
     "edges": [[a, b, m, round(c, 3)] for (a, b), (m, c) in edges.items()],
     "spots": spots,
-    "etherwarpPoints": ew_points,
+    "mithrilPoints": mithril_points,
     "miningCenters": mining_centers,
     "places": {
         "king": [129.5, 196.0, 195.5],
@@ -411,6 +514,5 @@ out = {
 }
 json.dump(out, open(OUT, "w", encoding="utf-8"), separators=(",", ":"))
 modes = Counter(m for (m, c) in edges.values())
-print("stations", len(stations), "links", len(edges), "walk", modes[0], "straight", modes[3], "teleport", modes[1],
-      "etherwarp", modes[2],
-      "spots", len(spots))
+print("stations", len(stations), "links", len(edges), "walk", modes[0], "straight", modes[3],
+      "teleport", modes[1], "spots", len(spots), "mithril", len(mithril_points))

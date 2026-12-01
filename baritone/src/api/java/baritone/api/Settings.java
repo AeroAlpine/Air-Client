@@ -263,6 +263,66 @@ public final class Settings {
     public final Setting<Double> preTurnDistance = new Setting<>(1.2D);
 
     /**
+     * Air Client: how many ticks ahead the walk looks at its current speed. A new direction
+     * needs about this long to take hold (ground friction keeps 54.6 % of the speed per tick), so
+     * at a corner the turn starts this many ticks of travel before it - at SkyBlock speed about
+     * 1.4 blocks, at normal sprint speed (below 0.2 blocks/tick) not at all. 0 = off.
+     */
+    public final Setting<Double> turnAnticipationTicks = new Setting<>(0.0D); // off: looked worse in the game
+
+    /**
+     * Air Client: start turning into the next move as early as the turn takes at the turn speed
+     * ({@code maxYawChangePerTick}): angle / degrees per tick = ticks of travel before the corner.
+     * The view (= walking direction) is round exactly at the corner.
+     */
+    public final Setting<Boolean> turnTimeAnticipation = new Setting<>(true);
+
+    /**
+     * Air Client: turn like the player (measured on his course runs, tools/sim/analyze_steering.py):
+     * each tick a share ({@code humanTurnGain}) of what is left, at least {@code humanTurnMinStep},
+     * at most {@code maxYawChangePerTick} - quick into a turn, soft at its end (his turns: peaks
+     * of 20-35 degrees a tick, ~13 typical, 4-15 ticks).
+     */
+    public final Setting<Boolean> humanTurn = new Setting<>(true);
+    public final Setting<Double> humanTurnGain = new Setting<>(0.45D);
+    public final Setting<Double> humanTurnMinStep = new Setting<>(0.6D);
+
+    /** Air Client: slow view unrest on straights in degrees (player: median 0.4-0.8). 0 = off. */
+    public final Setting<Double> humanTurnJitter = new Setting<>(0.5D);
+
+    /**
+     * Air Client: a diagonal long jump needs at least this many floor blocks in the 3x3 around its
+     * landing. Onto a 1-wide path (3 in a line) the sideways error of a diagonal jump dropped the
+     * bot off the other side (speed course, every speed).
+     */
+    public final Setting<Integer> longJumpMinLandingArea = new Setting<>(5);
+
+    /** Air Client: diagonal long jumps (they missed their landing most of all; big course). */
+    public final Setting<Boolean> longJumpDiagonal = new Setting<>(false);
+
+    /**
+     * Air Client: no parkour / long jump when its landing can be walked to within this many steps
+     * (a shortcut across a turn - the player walks those). 0 = off.
+     */
+    public final Setting<Integer> shortcutJumpWalkSteps = new Setting<>(40);
+
+    /** Air Client: extra cost (ticks) for a diagonal step past a hole on one side. */
+    public final Setting<Double> diagonalHolePenalty = new Setting<>(8.0D);
+
+    /**
+     * Air Client: on a 1-wide path sneak where falling off is near - before a corner or an edge
+     * within the stopping distance, while drifting sideways, when landing. Sneaking stops the
+     * player at block edges (vanilla), whatever the momentum.
+     */
+    public final Setting<Boolean> sneakEdgeGuard = new Setting<>(true);
+
+    /** Air Client: the edge guard sneaks this many ticks of travel before a corner / an edge. */
+    public final Setting<Double> edgeGuardTicks = new Setting<>(2.0D);
+
+    /** Air Client: parkour jumps on the last tick on the take-off block at speed. */
+    public final Setting<Boolean> parkourLastTickJump = new Setting<>(true);
+
+    /**
      * Air Client: how a walk goes over an edge (descend / fall, not stairs).
      * 0 = as it comes, 1 = no sprint over the edge, 2 = brake at the edge, then step off slowly.
      */
@@ -457,6 +517,32 @@ public final class Settings {
 
     /** Air Client: cost of one teleport in ticks (turning, the click, mana). */
     public final Setting<Double> teleportMoveCost = new Setting<>(12.0);
+
+    /**
+     * Air Client: lost the path on the ground (further than this from it): plan a new path from
+     * where we are at once instead of walking back to the old one.
+     */
+    public final Setting<Double> offPathReplanDistance = new Setting<>(1.5);
+
+    /** Air Client: ticks off the path (on the ground) before the new path is planned. */
+    public final Setting<Integer> offPathReplanTicks = new Setting<>(3);
+
+    /**
+     * Air Client: plan the next segment of a long path as soon as the current one runs (not
+     * only 7.5 s before its end). At SkyBlock speed that time was 2 s of real walking and the
+     * bot stood at the end of every segment until the next one was planned.
+     */
+    public final Setting<Boolean> planAheadAlways = new Setting<>(true);
+
+    /**
+     * Air Client: our own steering along Baritone's path (PathFollower): Baritone plans the
+     * blocks, the follower tries its keys on a copy of the movement physics before pressing them.
+     * Moves that break or place blocks and warps still run Baritone's own movement code.
+     */
+    public final Setting<Boolean> ownSteering = new Setting<>(false);
+
+    /** Air Client: print the follower's prediction error and key choices every 5 s. */
+    public final Setting<Boolean> followerDebug = new Setting<>(false);
 
     /** Air Client: cost of one etherwarp in ticks (sneak, a steady aim, mana). */
     public final Setting<Double> etherwarpMoveCost = new Setting<>(26.0);
@@ -881,11 +967,10 @@ public final class Settings {
      */
     public final Setting<Integer> smoothLookTicks = new Setting<>(5);
 
-    /**
-     * Air Client: the most the yaw sent to the server may change in one tick (degrees), 0 = no
-     * limit. Baritone turned up to 180 degrees in a single tick, which looked twitchy and is
-     * exactly what an anticheat watches.
-     */
+    /** Highest configurable walking turn limit. Allows direct turns while stationary. */
+    public static final float MAX_WALK_TURN_PER_TICK = 90.0f;
+
+    /** Maximum change in walking yaw per tick, in degrees. Zero disables the limit. */
     public final Setting<Float> maxYawChangePerTick = new Setting<>(0f);
 
     /**

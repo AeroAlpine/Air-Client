@@ -9,8 +9,12 @@ import java.nio.file.Path;
 
 /** Global Baritone tuning (Pathfinder tab), saved in CoflSky/pathfinder.json. */
 public final class PathfinderConfig {
+    /** Use the independent A* corridor for mob chases and destination walking. */
+    public boolean corridorPathing = true;
     /** Jumps (ascends, high jumps). The lowballer forbids them for itself anyway. */
     public boolean allowJumps = true;
+    public boolean serverRotationView;
+    public boolean movementDiagnostics = true;
     public boolean allowParkour = true;
     public boolean allowSprint = true;
     /** Extra cost of every jump; higher = jumps only when they save a lot. */
@@ -63,6 +67,8 @@ public final class PathfinderConfig {
     public double etherwarpRotationSpeed = 650.0;
     /** How fast the camera turns while lining up a teleport (degrees per second). */
     public double teleportRotationSpeed = 650.0;
+    /** How fast the view (= walking direction) turns while walking (degrees per second). */
+    public double pathTurnDegPerSec = 600.0;
 
     /** Static NPCs / mobs that block the way count as obstacles. */
     public boolean avoidStandingEntities = true;
@@ -80,7 +86,7 @@ public final class PathfinderConfig {
     public boolean lineFollow = true;
     /** How much the camera looks around while walking (drift, side glances, idle glances), 0-100 %; 0 = never. */
     public double lookAround = 40.0;
-    /** Most degrees the camera / server rotation may turn per tick (10-60, never instant). */
+    /** Maximum Baritone yaw change per tick. At 90 degrees, stationary turns can use the full step. */
     public double maxTurnPerTick = 60.0;
 
     /** Bumped when defaults change; older files (no field = 0) get the new defaults once. */
@@ -200,12 +206,13 @@ public final class PathfinderConfig {
         etherwarpCostTicks = clamp(etherwarpCostTicks, 0.0, 200.0);
         teleportCostTicks = clamp(teleportCostTicks, 0.0, 100.0);
         etherwarpMaxChain = (int) clamp(etherwarpMaxChain, 1, 20);
-        // Never instant: the fastest allowed turn is 30 deg/tick (600 deg/s). Old configs with
-        // 95 deg/tick caused the SNAP entries in the path logs and the spinning on corners.
-        maxTurnPerTick = clamp(maxTurnPerTick, 2.0, TurnProfile.HUMAN_MAX_DEG_PER_TICK);
+        maxTurnPerTick = clamp(maxTurnPerTick, 2.0, baritone.api.Settings.MAX_WALK_TURN_PER_TICK);
         warpRotationSpeed = clamp(warpRotationSpeed, 120.0, TurnProfile.HUMAN_MAX_DEG_PER_SEC);
         etherwarpRotationSpeed = clamp(etherwarpRotationSpeed, 120.0, TurnProfile.HUMAN_MAX_DEG_PER_SEC);
         teleportRotationSpeed = clamp(teleportRotationSpeed, 120.0, TurnProfile.HUMAN_MAX_DEG_PER_SEC);
+        // 360 was the first default; the player's own turns peak at ~600 deg/s
+        if (pathTurnDegPerSec <= 0 || pathTurnDegPerSec == 360.0) pathTurnDegPerSec = 600.0;
+        pathTurnDegPerSec = clamp(pathTurnDegPerSec, 60.0, 1200.0);
         if (aotvMode == null || aotvMode.isBlank()) {
             aotvMode = "OFF";
         }

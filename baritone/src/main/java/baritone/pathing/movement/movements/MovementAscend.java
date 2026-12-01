@@ -168,6 +168,16 @@ public class MovementAscend extends Movement {
         return ctx.player().getDeltaMovement().y <= 0 && above >= 0 && above < 0.05;
     }
 
+    /** The block the player walks into next (along this move) is at most a step higher. */
+    private boolean halfStepAhead() {
+        int sx = Integer.signum(dest.getX() - src.getX()), sz = Integer.signum(dest.getZ() - src.getZ());
+        net.minecraft.world.phys.Vec3 p = ctx.player().position();
+        net.minecraft.core.BlockPos next = net.minecraft.core.BlockPos.containing(p.x + sx * 0.8, p.y, p.z + sz * 0.8);
+        if (next.equals(ctx.playerFeet())) return false;
+        double rise = MovementHelper.floorHeight(ctx, next) - p.y;
+        return rise > -0.01 && rise <= ctx.player().maxUpStep() + 1.0E-3;
+    }
+
     @Override
     public MovementState updateState(MovementState state) {
         if (ctx.playerFeet().y < src.y) {
@@ -230,6 +240,13 @@ public class MovementAscend extends Movement {
         }
 
         if (ctx.player().onGround() && !MovementHelper.needsJump(ctx, dest)) {
+            state.setInput(Input.SPRINT, true);
+            return state;
+        }
+        if (ctx.player().onGround() && halfStepAhead()) {
+            // Air Client: the block right in front is only a half step up (slab stairs): walk -
+            // at speed the move to the higher block started early, measured from here it looked
+            // like a jump, and Jump Boost VI flew far past the stairs
             // Air Client: from a slab / the top of a stair the next block is only half a block
             // higher: walk up. A jump there (6 blocks with Jump Boost) looked like a bot.
             state.setInput(Input.SPRINT, true);

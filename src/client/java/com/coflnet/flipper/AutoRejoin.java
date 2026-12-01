@@ -27,7 +27,9 @@ import java.util.Locale;
  *   <li>disconnected unexpectedly (kick, connection lost: the "Disconnected" screen) while a
  *       macro runs: connect to the same server again, go to SkyBlock with /skyblock and turn
  *       the macros back on that were running;</li>
- *   <li>sent to Limbo while a macro runs: leave the server and join again the same way.</li>
+ *   <li>sent to Limbo (or to the Prototype Lobby for being AFK) while a macro runs: leave the
+ *       server and join again the same way. Also when we are on Hypixel but off SkyBlock for
+ *       {@link #OFF_SKYBLOCK_MS} while a macro runs, whatever message came (or none).</li>
  * </ul>
  * Leaving the server yourself (pause menu) is never undone. Bans are not retried.
  */
@@ -38,6 +40,8 @@ public final class AutoRejoin {
     private static final long[] BACKOFF_MS = {8_000L, 20_000L, 45_000L, 90_000L};
     private static final long LATER_MS = 120_000L;
     private static final int MAX_TRIES = 20;
+    /** Off SkyBlock this long (online, on Hypixel) while a macro runs: rejoin. */
+    private static final long OFF_SKYBLOCK_MS = 90_000L;
 
     private static boolean initialized;
     private static Phase phase = Phase.IDLE;
@@ -56,6 +60,8 @@ public final class AutoRejoin {
     /** Our own disconnect from Limbo: reconnect even though no "Disconnected" screen comes. */
     private static boolean limboLeave;
     private static long limboSeenAt;
+    /** Since when we are online but not on SkyBlock (0 = on SkyBlock). */
+    private static long offSkyBlockSince;
 
     private AutoRejoin() {
     }
@@ -102,8 +108,13 @@ public final class AutoRejoin {
             return;
         }
         String lower = text.toLowerCase(Locale.ROOT);
-        // "You were spawned in Limbo." / "You are AFK. Move around to return from AFK."
-        if (lower.contains("spawned in limbo") || lower.contains("you are afk. move around")) {
+        // "You were spawned in Limbo." / "You are AFK. Move around to return from AFK." /
+        // German: "Du bist AFK. Bewege dich, um aus dem AFK zurückzukehren." /
+        // "You are being transferred to the Prototype Lobby for being AFK!" /
+        // "Your connection timed out to the server, so you have been routed to limbo!"
+        if (lower.contains("spawned in limbo") || lower.contains("you are afk. move around")
+                || lower.contains("du bist afk") || lower.contains("for being afk")
+                || lower.contains("routed to limbo")) {
             limboSeenAt = System.currentTimeMillis();
         }
     }
@@ -114,9 +125,19 @@ public final class AutoRejoin {
         if (phase == Phase.IDLE) {
             if (online) {
                 sample(client);
-                if (limboSeenAt > 0 && now - limboSeenAt < 10_000L && anyRunning() && lastServer != null) {
+                if (onSkyBlock(client)) {
+                    offSkyBlockSince = 0;
+                } else if (offSkyBlockSince == 0) {
+                    offSkyBlockSince = now;
+                }
+                boolean limbo = limboSeenAt > 0 && now - limboSeenAt < 10_000L;
+                boolean offTooLong = offSkyBlockSince > 0 && now - offSkyBlockSince > OFF_SKYBLOCK_MS
+                        && onHypixel(client);
+                if ((limbo || offTooLong) && anyRunning() && lastServer != null) {
                     limboSeenAt = 0;
-                    log("In Limbo while a macro runs - leaving and joining again");
+                    offSkyBlockSince = 0;
+                    log((limbo ? "In Limbo / AFK lobby" : "Off SkyBlock for " + OFF_SKYBLOCK_MS / 1000 + "s")
+                            + " while a macro runs - leaving and joining again");
                     limboLeave = true;
                     startWaiting(now);
                     client.disconnectFromWorld(Component.literal("Air Client: leaving Limbo"));
@@ -228,6 +249,11 @@ public final class AutoRejoin {
         }
     }
 
+    private static boolean onHypixel(Minecraft client) {
+        ServerData server = client.getCurrentServer();
+        return server != null && server.ip != null && server.ip.toLowerCase(Locale.ROOT).contains("hypixel");
+    }
+
     private static boolean onSkyBlock(Minecraft client) {
         if (client.level == null) {
             return false;
@@ -260,6 +286,7 @@ public final class AutoRejoin {
         tries = 0;
         limboLeave = false;
         limboSeenAt = 0;
+        offSkyBlockSince = 0;
         clearMacros();
     }
 

@@ -76,6 +76,7 @@ public final class KillAuraFeature {
 
     /** Check the player and game state before accessing world data or taking control. */
     private static boolean active(Minecraft client) {
+        if (FollowFeature.corridorSteering()) return false;
         var screen = client.gui.screen();
         // The toggle must be on, and the player, world and interaction controller must exist.
         // Those objects can be absent during startup, disconnects and world changes.
@@ -139,7 +140,6 @@ public final class KillAuraFeature {
                 && client.player.isWithinAttackRange(client.player.getMainHandItem(), entity.getBoundingBox(), 0)
                 // no wall in the direct line, plus a part of the hitbox reachable without a
                 // block (leaves, slab ...) in between
-                && client.player.hasLineOfSight(entity)
                 && com.coflnet.pathing.VisibleGoal.seesAny(client.level, client.player.getEyePosition(), entity);
     }
 
@@ -147,6 +147,9 @@ public final class KillAuraFeature {
     public static void tick(Minecraft client) {
         // Clear both target and timing when suspended so later updates cannot use stale state.
         if (!active(client)) { clear(); return; }
+        if (com.coflnet.pathing.AotvAssist.isBusy()) { clear(); return; }
+        if (forcedTarget != null
+                && !com.coflnet.mining.bot.CommissionBot.readyForCombat(client.player)) return;
         if (!valid(client, target)) {
             double reach = range(client);
             // The expanded player box is a cheap broad search area. valid() then performs the
@@ -170,14 +173,15 @@ public final class KillAuraFeature {
             if (extraCooldownTicks > 0) { extraCooldownTicks--; return; }
         }
         if (target == null) return;
-        if (!client.player.hasLineOfSight(target)) return;
+        if (forcedTarget == null && PlayerSettings.combatEnabled
+                && !com.coflnet.mining.bot.CommissionBot.readyForCombat(client.player)) return;
         Vec3 eye = client.player.getEyePosition();
         // Build a finite ray from the eyes along the CURRENT camera direction, not directly
         // toward the target. Aiming must actually reach the target before an attack is allowed.
         Vec3 end = eye.add(Vec3.directionFromRotation(client.player.getXRot(), client.player.getYRot()).scale(range(client)));
         // clip() returns the ray segment's intersection with the target's bounding box.
         // An empty result means we are still turning, aiming past it, or cannot reach it.
-        var hit = target.getBoundingBox().clip(eye, end);
+        var hit = target.getBoundingBox().contains(eye) ? java.util.Optional.of(eye) : target.getBoundingBox().clip(eye, end);
         if (hit.isEmpty()) return;
         double distance = eye.distanceToSqr(hit.get());
         // Trace collision shapes along the same ray. Ignore fluids, which should not act
