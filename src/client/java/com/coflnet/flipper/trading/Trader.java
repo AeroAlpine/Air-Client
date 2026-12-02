@@ -1453,6 +1453,7 @@ public class Trader {
                 + com.coflnet.ahflipper.NpcFlipper.budgetReserve(data);
         for (Trade.State state : List.of(Trade.State.BUY_OPEN, Trade.State.FILLED, Trade.State.CLAIMED)) {
             for (Trade trade : ledger.inState(state)) {
+                if (isNpcTrade(trade)) continue;
                 needed += trade.qty * Math.max(trade.buyPrice, trade.sellPrice);
             }
         }
@@ -2943,8 +2944,7 @@ public class Trader {
     }
 
     private boolean createSellOfferFromInventory(Trade trade, MarketData data) {
-        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.productId)
-                || com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.displayName)) return false;
+        if (isNpcTrade(trade)) return false;
         checkStop();
         if (sellPendingSince == 0) {
             sellPendingSince = System.currentTimeMillis();
@@ -3227,8 +3227,14 @@ public class Trader {
         return byName != null && data.products.containsKey(byName) ? byName : null;
     }
 
+    private static boolean isNpcTrade(Trade trade) {
+        return com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.productId)
+                || com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.displayName);
+    }
+
     private void maybeReconcile() {
         List<Trade> sellable = ledger.inState(Trade.State.CLAIMED);
+        sellable.removeIf(Trader::isNpcTrade);
         if (!sellable.isEmpty() && !stopRequested) {
             refreshMarketIfStale();
             MarketData data = market;
@@ -3276,7 +3282,7 @@ public class Trader {
         Set<ScreenUtil.GuiOrder> used = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         for (Trade trade : ledger.all()) {
             beat();
-            if (!trade.isOpen() || trade.state == Trade.State.PLANNED || trade.state == Trade.State.CLAIMED) {
+            if (isNpcTrade(trade) || !trade.isOpen() || trade.state == Trade.State.PLANNED || trade.state == Trade.State.CLAIMED) {
                 continue;
             }
             if (trade.createdAt > lastOrdersScanAt) {

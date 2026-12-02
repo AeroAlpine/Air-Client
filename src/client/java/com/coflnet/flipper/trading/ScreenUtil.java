@@ -291,11 +291,25 @@ public final class ScreenUtil {
         return orders == null ? new ArrayList<>() : orders;
     }
 
+    private static boolean reservedStack(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        var data = stack.get(DataComponents.CUSTOM_DATA);
+        return (data != null && com.coflnet.ahflipper.NpcFlipper.isReservedItem(data.copyTag().getStringOr("id", "")))
+                || com.coflnet.ahflipper.NpcFlipper.isReservedItem(stack.getHoverName().getString());
+    }
+
+    /** Called on the client thread while the order list is open. */
+    public static boolean isNpcOrder(GuiOrder order) {
+        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(order.itemName)) return true;
+        return Minecraft.getInstance().gui.screen() instanceof AbstractContainerScreen<?> screen
+                && order.slot >= 0 && order.slot < containerSize(screen) && reservedStack(itemAt(screen, order.slot));
+    }
+
     private static List<GuiOrder> scanNonReservedOrdersOnClient() {
         var orders = scanAllOrders();
         com.coflnet.ahflipper.NpcFlipper.observeBazaarOrders(orders);
         for (var it = orders.iterator(); it.hasNext();) {
-            if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(it.next().itemName)) it.remove();
+            if (isNpcOrder(it.next())) it.remove();
         }
         return orders;
     }
@@ -553,6 +567,7 @@ public final class ScreenUtil {
     }
 
     private static boolean matchesOrderEntry(ItemStack stack, String displayName, boolean sellSide) {
+        if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(displayName) || reservedStack(stack)) return false;
         if (stack.isEmpty() || stack.getItem() == Items.STAINED_GLASS_PANE.black()) {
             return false;
         }

@@ -29,7 +29,11 @@ final class NpcFlipProgress {
     private String productId = "HARD_STONE";
     private int pendingUnits;
     String productId() { return productId == null ? "HARD_STONE" : productId; }
-    void select(String id) throws IOException { productId = id; save(); }
+    void select(String id) throws IOException {
+        if (id.equals(productId())) return;
+        productId = id;
+        save();
+    }
     void nextClaim() throws IOException { claimed = false; claimBefore = null; save(); }
     void saleSent(int units) throws IOException { pendingUnits = units; saleSent(); }
     private boolean npcRefused;
@@ -75,7 +79,8 @@ final class NpcFlipProgress {
     Batch batch() { return batch; }
     int refundQuantity() { return refundQuantity; }
 
-    void startFlip(int quantity) throws IOException {
+    void startFlip(String id, int quantity) throws IOException {
+        productId = id;
         flipUnitPrice = 0.0;
         batch(Batch.FLIP, quantity);
     }
@@ -157,7 +162,20 @@ final class NpcFlipProgress {
         Path temporary = Files.createTempFile(file.getParent(), "npc-", ".tmp");
         try {
             Files.writeString(temporary, JSON.toJson(this));
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            for (int attempt = 0; ; attempt++) {
+                try {
+                    Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    break;
+                } catch (java.nio.file.FileSystemException busy) {
+                    if (attempt == 4 || busy instanceof java.nio.file.AtomicMoveNotSupportedException) throw busy;
+                    try {
+                        Thread.sleep(10L << attempt);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("NPC ledger save interrupted", interrupted);
+                    }
+                }
+            }
         } finally {
             Files.deleteIfExists(temporary);
         }
