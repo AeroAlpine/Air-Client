@@ -21,7 +21,7 @@ import java.util.Set;
 public class Trader {
 
     private static final long CHAT_MIN_INTERVAL_MS = 1300L;
-    private static final long CLICK_MIN_INTERVAL_MS = 500L;
+    private static final long CLICK_MIN_INTERVAL_MS = 230L;
     private static final long RECONCILE_INTERVAL_MS = 2 * 60 * 1000L;
     private static final long STUCK_LIMIT_MS = 90_000L;
     private static final long SCAN_MIN_INTERVAL_MS = 15_000L;
@@ -929,7 +929,7 @@ public class Trader {
         }
         ScreenUtil.onClient(() -> {
             net.minecraft.client.Minecraft client = net.minecraft.client.Minecraft.getInstance();
-            if (client.player != null && client.getConnection() != null) {
+            if (!isAhPriority() && client.player != null && client.getConnection() != null) {
                 client.getConnection().sendCommand(command);
             }
         });
@@ -949,7 +949,7 @@ public class Trader {
         long now = System.currentTimeMillis();
         long wait = lastClickAt + CLICK_MIN_INTERVAL_MS - now;
         if (wait > 0) {
-            sleepOrStop(wait + 100);
+            sleepOrStop(wait);
         }
         String name = ScreenUtil.slotName(slot);
         log("Klick Slot " + slot + " (button " + button + ") Item: " + name);
@@ -962,7 +962,7 @@ public class Trader {
         long now = System.currentTimeMillis();
         long wait = lastClickAt + CLICK_MIN_INTERVAL_MS - now;
         if (wait > 0) {
-            jitterSleepOrStop(wait + 100, 150);
+            sleepOrStop(wait);
         }
         lastClickAt = System.currentTimeMillis();
     }
@@ -994,7 +994,7 @@ public class Trader {
                 log("Klick verifiziert: " + what);
                 return true;
             }
-            sleepOrStop(400);
+            sleepOrStop(100);
         }
         log("Klick-Ziel nicht gefunden: " + what);
         return false;
@@ -1017,7 +1017,7 @@ public class Trader {
                 log("Klick verifiziert (exakt): " + what);
                 return true;
             }
-            sleepOrStop(400);
+            sleepOrStop(100);
         }
         log("Exaktes Klick-Ziel nicht gefunden: " + what);
         return false;
@@ -1306,37 +1306,25 @@ public class Trader {
     }
 
     private boolean searchProductOnce(String displayName, String productId) {
-        boolean signSeen = false;
-        for (int attempt = 0; attempt < 2 && !signSeen && !stopRequested; attempt++) {
-            setSign(displayName);
-            if (!clickByName("Search", 0, 4000, "Search-Button")) {
-                log("Search-Slot nicht gefunden. " + ScreenUtil.screenDebugInfo());
-                return false;
-            }
-            long signDeadline = System.currentTimeMillis() + 3000;
-            while (System.currentTimeMillis() < signDeadline) {
-                ScreenUtil.BzScreen current = ScreenUtil.currentScreen();
-                if (current == ScreenUtil.BzScreen.PRODUCT) {
-                    if (productPageMatches(productId, displayName)) {
-                        return true;
-                    }
-                    cleanupGui();
-                    return false;
-                }
-                if (current == ScreenUtil.BzScreen.SIGN) {
-                    signSeen = true;
-                    break;
-                }
-                sleepOrStop(120);
-            }
+        if (isAhPriority() || displayName == null || displayName.isBlank()) return false;
+        var initial = ScreenUtil.currentScreen();
+        if (initial != ScreenUtil.BzScreen.NONE) {
+            if (!traderOwnsGui && initial != ScreenUtil.BzScreen.BAZAAR && initial != ScreenUtil.BzScreen.SEARCH
+                    && initial != ScreenUtil.BzScreen.PRODUCT && initial != ScreenUtil.BzScreen.ORDERS
+                    && initial != ScreenUtil.BzScreen.ORDER_OPTIONS) return false;
+            traderOwnsGui = true;
+            cleanupGui();
         }
-        if (!signSeen) {
-            log("Such-Sign öffnete sich nicht. " + ScreenUtil.screenDebugInfo());
-            return false;
-        }
-        long deadline = System.currentTimeMillis() + 3500;
+        checkStop();
+        if (isAhPriority()) return false;
+        String query = displayName.replaceAll("[\\p{Cntrl}\\p{Co}]", "").strip();
+        if (query.isBlank()) return false;
+        sendCommand("bazaar " + query);
+        traderOwnsGui = true;
+        flowStartAt = System.currentTimeMillis();
+        long deadline = flowStartAt + 10_000;
         int clicks = 0;
-        while (System.currentTimeMillis() < deadline) {
+        while (System.currentTimeMillis() < deadline && !stopRequested && !isAhPriority()) {
             ScreenUtil.BzScreen current = ScreenUtil.currentScreen();
             if (current == ScreenUtil.BzScreen.PRODUCT) {
                 if (productPageMatches(productId, displayName)) {
@@ -1355,7 +1343,7 @@ public class Trader {
                 long clickStart = System.currentTimeMillis();
                 if (clickExactName(displayName, 0, 2500, "Such-Ergebnis: " + displayName)) {
                     clicks++;
-                    sleepOrStop(700);
+                    if (waitForScreenCancel(ScreenUtil.BzScreen.PRODUCT, 650) && productPageMatches(productId, displayName)) return true;
                     for (BazaarChatListener.ChatEntry entry : BazaarChatListener.since(clickStart)) {
                         if (entry.text.toLowerCase().contains("mutation")) {
                             if (productId != null && !cfg.blacklist.contains(productId)) {
@@ -1367,11 +1355,10 @@ public class Trader {
                             return false;
                         }
                     }
-                    sleepOrStop(600);
                     continue;
                 }
             }
-            sleepOrStop(200);
+            sleepOrStop(100);
         }
         log("Produktseite nach Suche nicht erreicht. " + ScreenUtil.screenDebugInfo());
         return false;
@@ -1380,16 +1367,9 @@ public class Trader {
     private boolean placeBuyOrder(Trade trade, FlipAnalyzer.FlipPlan plan) {
         if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(plan.productId)) return false;
         checkStop();
-        if (BazaarDailyLimit.reached()) {
-            return false;
-        }
         beat();
         lastFailureItemSpecific = false;
         log("Platziere Buy Order: " + plan.qty + "x " + plan.displayName + " @ " + plan.buyPrice);
-        if (!openBazaar()) {
-            log("openBazaar fehlgeschlagen");
-            return false;
-        }
         if (!searchProduct(plan.displayName, plan.productId)) {
             log("searchProduct fehlgeschlagen: " + plan.displayName);
             // With the menu gone, this says nothing about the item.
@@ -1468,6 +1448,17 @@ public class Trader {
         return true;
     }
 
+    private boolean fitsDailyBudget(FlipAnalyzer.FlipPlan plan, MarketData data) {
+        double needed = plan.qty * (plan.buyPrice + plan.sellPrice)
+                + com.coflnet.ahflipper.NpcFlipper.budgetReserve(data);
+        for (Trade.State state : List.of(Trade.State.BUY_OPEN, Trade.State.FILLED, Trade.State.CLAIMED)) {
+            for (Trade trade : ledger.inState(state)) {
+                needed += trade.qty * Math.max(trade.buyPrice, trade.sellPrice);
+            }
+        }
+        return needed <= BazaarDailyLimit.remaining();
+    }
+
     private boolean placeNewBuyOrders(MarketData data, long purse) {
         if (BazaarDailyLimit.reached()) {
             long now = System.currentTimeMillis();
@@ -1508,7 +1499,7 @@ public class Trader {
             return false;
         }
         int open = lastScannedOrderCount;
-        int availableSlots = Math.max(0, cfg.maxOrders - open);
+        int availableSlots = Math.max(0, com.coflnet.ahflipper.NpcFlipper.regularSlots(cfg.maxOrders) - open);
         if (availableSlots <= 0) {
             return false;
         }
@@ -1532,11 +1523,11 @@ public class Trader {
         int placed = 0;
         double plannedSpend = 0;
         for (FlipAnalyzer.FlipPlan plan : plans) {
-            if (placed >= cfg.maxNewOrdersPerCycle || stopRequested) {
+            if (placed >= Math.min(availableSlots, cfg.maxNewOrdersPerCycle) || stopRequested) {
                 break;
             }
             double cost = plan.qty * plan.buyPrice;
-            if (plannedSpend + cost > investRoom) {
+            if (!fitsDailyBudget(plan, data) || plannedSpend + cost > investRoom) {
                 continue; // would go over "max invested"
             }
             plannedSpend += cost;
@@ -1691,7 +1682,7 @@ public class Trader {
             return;
         }
         int open = lastScannedOrderCount;
-        int availableSlots = Math.max(0, cfg.maxOrders - open);
+        int availableSlots = Math.max(0, com.coflnet.ahflipper.NpcFlipper.regularSlots(cfg.maxOrders) - open);
         if (availableSlots > 0 || orderLimitReached || lastScannedBuyOrders.isEmpty()) {
             return;
         }
@@ -1734,6 +1725,7 @@ public class Trader {
             return;
         }
         FlipAnalyzer.FlipPlan best = plans.get(0);
+        if (open > com.coflnet.ahflipper.NpcFlipper.regularSlots(cfg.maxOrders) || !fitsDailyBudget(best, data)) return;
         double newScore = best.profitPerUnit * best.qty;
         boolean worthIt = worstScore <= 0 ? newScore > 0 : newScore >= worstScore * 1.2;
         if (!worthIt) {
@@ -2013,13 +2005,7 @@ public class Trader {
                     continue;
                 }
             }
-            boolean done = false;
-            for (int attempt = 0; attempt < 2 && !done && !stopRequested; attempt++) {
-                if (!clickByName("Cancel", 0, 3000, "Cancel-Button (Batch)")) {
-                    break;
-                }
-                done = waitForCancelled(3000);
-            }
+            boolean done = cancelInOptions();
             if (done) {
                 trade.state = Trade.State.CANCELLED;
                 ledger.update(trade);
@@ -2402,7 +2388,6 @@ public class Trader {
             long claimedByClick = claimedItemsSince(start);
             if (claimedByClick > 0) {
                 log("Klick hat " + claimedByClick + "x geclaimt - Items im Inventar: " + order.itemName);
-                cleanupGui();
                 Trade batch = new Trade();
                 batch.productId = ItemNames.productId(order.itemName);
                 batch.displayName = order.itemName;
@@ -2417,17 +2402,9 @@ public class Trader {
                 return true;
             }
             if (waitForScreenCancel(ScreenUtil.BzScreen.ORDER_OPTIONS, 3000)) {
-                if (clickByName("Flip Order", 0, 3000, "Flip Order")) {
-                    double targetSell = 0;
-                    if (product != null && product.bestAsk > 0) {
-                        targetSell = Math.round((product.bestAsk - 0.1) * 10.0) / 10.0;
-                    }
-                    if (targetSell <= 0) {
-                        cleanupGui();
-                        return false;
-                    }
-                    setSign(ScreenUtil.formatPrice(targetSell));
-                    boolean flipped = waitForFlipChat(12_000);
+                if (product != null && product.bestAsk > 0) {
+                    double targetSell = Math.round((product.bestAsk - 0.1) * 10.0) / 10.0;
+                    boolean flipped = targetSell > 0 && submitFlip(target, targetSell);
                     if (flipped) {
                         Trade trade = ensureTradeFor(order);
                         trade.sellPrice = targetSell;
@@ -2607,35 +2584,39 @@ public class Trader {
     }
 
 
-    private boolean waitForFlipChat(long timeoutMs) {
-        checkStop();
+    private boolean submitFlip(ScreenUtil.GuiOrder target, double price) {
+        var origin = currentGui();
         long start = System.currentTimeMillis();
-        long deadline = start + timeoutMs;
-        while (System.currentTimeMillis() < deadline && !stopRequested) {
-            beat();
-            for (BazaarChatListener.ChatEntry entry : BazaarChatListener.since(start)) {
-                if (entry.text.contains("Order Flipped!") || entry.text.contains("Sell Offer Setup!")) {
-                    return true;
+        long retryAt = start;
+        int attempts = 0;
+        boolean submitted = false, confirmed = false;
+        String quote = ScreenUtil.formatPrice(price);
+        try {
+            while (!isAhPriority() && System.currentTimeMillis() - start < 8000) {
+                beat();
+                for (var entry : BazaarChatListener.since(start)) {
+                    var event = entry.event;
+                    if (event != null && (event.type == BazaarChatEvent.Type.FLIPPED || event.type == BazaarChatEvent.Type.SELL_SETUP)
+                            && event.qty == target.amount && ScreenUtil.sameName(event.item, target.itemName)) return true;
                 }
-            }
-            if (stuck()) {
-                return false;
-            }
-            if (ScreenUtil.currentScreen() == ScreenUtil.BzScreen.SELL_CONFIRM) {
-                if (clickConfirmAtomic("Sell Offer", 4000)) {
-                    continue;
+                var page = ScreenUtil.currentScreen();
+                if (attempts > 0 && (page == ScreenUtil.BzScreen.SIGN || SignInput.pendingText == null
+                        || currentGui() != origin)) submitted = true;
+                long now = System.currentTimeMillis();
+                if (!submitted && page == ScreenUtil.BzScreen.ORDER_OPTIONS && now >= retryAt && attempts < 5) {
+                    setSign(quote);
+                    if (clickMenuButton(origin, "Flip Order")) attempts++;
+                    retryAt = now + 500;
+                } else if (page == ScreenUtil.BzScreen.SELL_CONFIRM && !confirmed) {
+                    confirmed = clickConfirmAtomic("Sell Offer", 1200);
                 }
+                sleepOrStop(65);
             }
-            sleepOrStop(150);
+            return false;
+        } finally {
+            if (!isAhPriority() && quote.equals(SignInput.pendingText)) SignInput.clear();
         }
-        for (BazaarChatListener.ChatEntry entry : BazaarChatListener.since(start)) {
-            if (entry.text.contains("Order Flipped!") || entry.text.contains("Sell Offer Setup!")) {
-                return true;
-            }
-        }
-        return false;
     }
-
 
     private void handleMissingOrder(Trade trade, MarketData data) {
         trade.notFoundChecks++;
@@ -2647,13 +2628,17 @@ public class Trader {
         cleanupGui();
     }
 
-    private boolean waitForCancelled(long timeoutMs) {
+    private boolean cancelInOptions() {
         checkStop();
+        if (ScreenUtil.currentScreen() != ScreenUtil.BzScreen.ORDER_OPTIONS) return false;
+        var origin = currentGui();
         long start = System.currentTimeMillis();
-        long deadline = start + timeoutMs;
+        long deadline = start + 8500;
+        long retryAt = start;
+        int attempts = 0;
         long lastConfirmClick = 0;
         int foreignStreak = 0;
-        while (System.currentTimeMillis() < deadline) {
+        while (!isAhPriority() && System.currentTimeMillis() < deadline) {
             beat();
             if (cancelledChatSince(start)) {
                 return true;
@@ -2674,6 +2659,11 @@ public class Trader {
                 }
             } else {
                 foreignStreak = 0;
+            }
+            long attemptAt = System.currentTimeMillis();
+            if (current == ScreenUtil.BzScreen.ORDER_OPTIONS && attempts < 6 && attemptAt >= retryAt) {
+                if (clickMenuButton(origin, "Cancel Order") || clickMenuButton(origin, "Cancel")) attempts++;
+                retryAt = attemptAt + 550;
             }
             String title = ScreenUtil.screenTitle();
             if (title != null && title.toLowerCase().contains("confirm")) {
@@ -2738,17 +2728,16 @@ public class Trader {
                 claimed = addClaimed(claimed, trade, claimedNow);
                 if (inventoryFullSince(clickAt) || ScreenUtil.freeInventorySlots() < 2) {
                     log("Inventar voll beim Claim - erst verkaufen, Cancel später: " + trade.displayName);
-                    cleanupGui();
                     listClaimed(claimed, data);
                     return false;
                 }
-                cleanupGui();
                 continue;
             }
             if (ScreenUtil.currentScreen() == ScreenUtil.BzScreen.ORDER_OPTIONS
                     || waitForScreenCancel(ScreenUtil.BzScreen.ORDER_OPTIONS, 2000)) {
                 boolean done = confirmCancel(trade, reason);
-                listClaimed(claimed, data);
+                if (claimed != null) listClaimed(claimed, data);
+                else cleanupGui();
                 return done;
             }
             if (!clickOrder(trade.displayName, false, 1, 5000, "Order-Eintrag Rechtsklick (Cancel): " + trade.displayName)) {
@@ -2760,17 +2749,18 @@ public class Trader {
             if (ScreenUtil.currentScreen() == ScreenUtil.BzScreen.ORDER_OPTIONS
                     || waitForScreenCancel(ScreenUtil.BzScreen.ORDER_OPTIONS, 3000)) {
                 boolean done = confirmCancel(trade, reason);
-                listClaimed(claimed, data);
+                if (claimed != null) listClaimed(claimed, data);
+                else cleanupGui();
                 return done;
             }
             break;
         }
-        cleanupGui();
         if (claimed != null) {
             // It kept filling while we tried to cancel: sell what we have, cancel next pass.
             listClaimed(claimed, data);
             return false;
         }
+        cleanupGui();
         failPause("Cancel-Flow unklar: " + trade.displayName);
         return false;
     }
@@ -2802,27 +2792,16 @@ public class Trader {
 
     private void listClaimed(Trade batch, MarketData data) {
         if (batch != null && data != null && !stopRequested) {
-            cleanupGui();
             createSellOfferFromInventory(batch, data);
         }
     }
 
     private boolean confirmCancel(Trade trade, String reason) {
-        boolean cancelled = false;
-        for (int attempt = 0; attempt < 3 && !cancelled && !stopRequested; attempt++) {
-            if (!clickByName("Cancel", 0, 4000, "Cancel-Button")) {
-                break;
-            }
-            cancelled = waitForCancelled(3000);
-            if (!cancelled) {
-                log("Cancel-Klick ggf. nicht durchgegangen - neuer Versuch (" + attempt + ")");
-            }
-        }
+        boolean cancelled = cancelInOptions();
         if (cancelled) {
             trade.state = Trade.State.CANCELLED;
             ledger.update(trade);
             chat("\u00a76[Flipper] \u00a7cBuy order cancelled: \u00a7f" + trade.displayName + " \u00a77(" + ScreenUtil.formatCoins(trade.cost) + ")");
-            cleanupGui();
             return true;
         }
         failPause("Cancel nicht bestätigt: " + trade.displayName);
@@ -2875,13 +2854,7 @@ public class Trader {
                 return;
             }
         }
-        boolean cancelled = false;
-        for (int attempt = 0; attempt < 3 && !cancelled && !stopRequested; attempt++) {
-            if (!clickByName("Cancel", 0, 4000, "Cancel-Button (Sell)")) {
-                break;
-            }
-            cancelled = waitForCancelled(3000);
-        }
+        boolean cancelled = cancelInOptions();
         if (cancelled) {
             // Hypixel keeps a cancelled offer on the daily limit, so it is not subtracted.
             trade.state = Trade.State.CLAIMED;
@@ -2897,6 +2870,78 @@ public class Trader {
         cleanupGui();
     }
 
+    private net.minecraft.client.gui.screens.Screen currentGui() {
+        return ScreenUtil.sync(() -> net.minecraft.client.Minecraft.getInstance().gui.screen());
+    }
+
+    private boolean clickMenuButton(net.minecraft.client.gui.screens.Screen origin, String label) {
+        return Boolean.TRUE.equals(ScreenUtil.sync(() -> !isAhPriority() && origin != null
+                && net.minecraft.client.Minecraft.getInstance().gui.screen() == origin && ScreenUtil.clickIfNameExact(label, 0)));
+    }
+
+    private boolean openSellForm(Trade trade) {
+        var origin = currentGui();
+        long until = System.currentTimeMillis() + 4500;
+        long retryAt = 0;
+        int clicks = 0;
+        while (!isAhPriority() && System.currentTimeMillis() < until) {
+            var page = ScreenUtil.currentScreen();
+            if (page == ScreenUtil.BzScreen.SELL_PRICE || page == ScreenUtil.BzScreen.SELL_AMOUNT) return true;
+            long now = System.currentTimeMillis();
+            if (page == ScreenUtil.BzScreen.PRODUCT && now >= retryAt && clicks < 5
+                    && currentGui() == origin && productPageMatches(trade.productId, trade.displayName)) {
+                for (String label : List.of("Create Sell Offer", "Sell Offer", "Create Offer", "Create Sell")) {
+                    if (clickMenuButton(origin, label)) { clicks++; break; }
+                }
+                retryAt = now + 450;
+            }
+            sleepOrStop(65);
+        }
+        return false;
+    }
+
+    private boolean openInventoryProduct(Trade trade, MarketData data) {
+        if (isAhPriority() || data == null || trade.productId == null) return false;
+        var initial = ScreenUtil.currentScreen();
+        if (initial == ScreenUtil.BzScreen.PRODUCT) return productPageMatches(trade.productId, trade.displayName);
+        if (initial != ScreenUtil.BzScreen.ORDERS && initial != ScreenUtil.BzScreen.BAZAAR
+                && initial != ScreenUtil.BzScreen.SEARCH && initial != ScreenUtil.BzScreen.ORDER_OPTIONS) return false;
+        long start = System.currentTimeMillis();
+        long nextTry = start;
+        int clicks = 0;
+        while (!isAhPriority() && System.currentTimeMillis() - start < 1800) {
+            var page = ScreenUtil.currentScreen();
+            if (page == ScreenUtil.BzScreen.PRODUCT) return productPageMatches(trade.productId, trade.displayName);
+            long now = System.currentTimeMillis();
+            if (now >= nextTry && clicks < 2) {
+                if (Boolean.TRUE.equals(ScreenUtil.sync(() -> rightClickInventoryProduct(trade, data)))) {
+                    clicks++;
+                    traderOwnsGui = true;
+                    flowStartAt = now;
+                    nextTry = now + 550;
+                } else nextTry = now + 100;
+            }
+            sleepOrStop(65);
+        }
+        return false;
+    }
+
+    private boolean rightClickInventoryProduct(Trade trade, MarketData data) {
+        var client = net.minecraft.client.Minecraft.getInstance();
+        if (isAhPriority() || client.player == null
+                || !(client.gui.screen() instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?> screen)
+                || !(screen.getMenu() instanceof net.minecraft.world.inventory.ChestMenu menu)
+                || !menu.getCarried().isEmpty()) return false;
+        var page = ScreenUtil.currentScreen();
+        if (page != ScreenUtil.BzScreen.ORDERS && page != ScreenUtil.BzScreen.BAZAAR && page != ScreenUtil.BzScreen.SEARCH
+                && page != ScreenUtil.BzScreen.ORDER_OPTIONS && page != ScreenUtil.BzScreen.PRODUCT) return false;
+        for (var slot : menu.slots) {
+            if (slot.container != client.player.getInventory() || !slot.hasItem()) continue;
+            if (trade.productId.equals(bazaarProductId(slot.getItem(), data))) return ScreenUtil.clickNow(slot.index, 1);
+        }
+        return false;
+    }
+
     private boolean createSellOfferFromInventory(Trade trade, MarketData data) {
         if (com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.productId)
                 || com.coflnet.ahflipper.NpcFlipper.isReservedItem(trade.displayName)) return false;
@@ -2906,11 +2951,7 @@ public class Trader {
         }
         refreshMarketIfStale();
         MarketData fresh = market != null ? market : data;
-        if (!openBazaar()) {
-            return false;
-        }
-        if (!searchProduct(trade.displayName, trade.productId)) {
-            ;
+        if (!openInventoryProduct(trade, fresh) && !searchProduct(trade.displayName, trade.productId)) {
             failPause("Item nicht gefunden (Sell): " + trade.displayName);
             return false;
         }
@@ -2919,32 +2960,8 @@ public class Trader {
             return false;
         }
         log("Produktseite (Sell): " + trade.displayName + " " + ScreenUtil.screenDebugInfo());
-        boolean sellClicked = clickByName("Create Sell Offer", 0, 5000, "Create Sell Offer");
-        if (!sellClicked) {
-            sellClicked = clickByName("Sell Offer", 0, 3000, "Sell Offer");
-        }
-        if (!sellClicked) {
-            sellClicked = clickByName("Create Offer", 0, 3000, "Create Offer");
-        }
-        if (!sellClicked) {
-            sellClicked = clickByName("Create Sell", 0, 3000, "Create Sell");
-        }
-        if (!sellClicked) {
-            String slot16 = ScreenUtil.slotName(16);
-            if (slot16 != null && !slot16.toLowerCase().contains("search")
-                    && !slot16.toLowerCase().contains("close") && !slot16.toLowerCase().contains("go back")
-                    && !slot16.toLowerCase().contains("instantly")
-                    && !slot16.toLowerCase().contains("create buy")) {
-                log("Fallback: Klick Slot 16 (Sell) für " + trade.displayName + " Item: " + slot16);
-                clickDelay();
-                if (!isAhPriority()) {
-                    ScreenUtil.clickSlot(16, 0);
-                    sellClicked = true;
-                }
-            }
-        }
-        if (!sellClicked) {
-            failPause("Sell-Button nicht gefunden: " + trade.displayName);
+        if (!openSellForm(trade)) {
+            failPause("Sell-Button nicht bestätigt: " + trade.displayName);
             return false;
         }
         long inInventory = ScreenUtil.countItemsInInventory(trade.displayName);
@@ -2959,23 +2976,13 @@ public class Trader {
         trade.qty = qty;
         trade.cost = qty * trade.buyPrice;
         ledger.update(trade);
-        if (!waitForScreenCancel(ScreenUtil.BzScreen.SELL_PRICE, 4000)) {
-            if (waitForScreenCancel(ScreenUtil.BzScreen.SELL_AMOUNT, 4000)) {
-                setSign(String.valueOf(qty));
-                if (!clickSign(5000, "Mengen-Sign (Sell)")) {
-                    failPause("Mengen-Sign nicht gefunden (Sell): " + trade.displayName);
-                    return false;
-                }
-                if (!waitForScreenCancel(ScreenUtil.BzScreen.SELL_PRICE, 6000)) {
-                    failPause("SELL_PRICE nicht erreicht: " + trade.displayName);
-                    return false;
-                }
-            } else {
-                failPause("SELL-Preis-Seite nicht erreicht: " + trade.displayName);
+        if (ScreenUtil.currentScreen() == ScreenUtil.BzScreen.SELL_AMOUNT) {
+            setSign(String.valueOf(qty));
+            if (!clickSign(3000, "Mengen-Sign (Sell)") || !waitForScreenCancel(ScreenUtil.BzScreen.SELL_PRICE, 4000)) {
+                failPause("SELL_PRICE nicht erreicht: " + trade.displayName);
                 return false;
             }
         }
-        sleepOrStop(ScreenUtil.jitter(400));
         log("SELL_PRICE Seite für: " + trade.displayName + " " + ScreenUtil.screenDebugInfo());
         double targetSell = trade.sellPrice;
         MarketData.Product product = fresh.products.get(trade.productId);

@@ -44,7 +44,7 @@ public final class BuildPathfinderDiagnostics {
     private static final String HIGH_INPUTS = "Lbaritone/pathing/movement/CalculationContext;IIILnet/minecraft/core/Direction;";
     private static final String MOVE_RESULT = "baritone/utils/pathing/MutableMoveResult";
     private static final String BASELINE = "0.4.1-ahfix.1";
-    private static final String VERSION = "0.4.1-ahfix.diagnostics.19";
+    private static final String VERSION = "0.4.1-ahfix.diagnostics.22";
 
     public static void main(String[] args) throws IOException {
         if (args.length != 3) throw new IllegalArgumentException("Expected original JAR, compiled client classes, output JAR");
@@ -74,20 +74,27 @@ public final class BuildPathfinderDiagnostics {
                         case PATHING + "FaultMemory.class" -> mergeMethods(read(jar, entry), Files.readAllBytes(classes.resolve(name)), "extraWalkTicks");
                         case PATHING + "EntityObstacles.class" -> mergeMethods(read(jar, entry), Files.readAllBytes(classes.resolve(name)), "setTarget", "setCombatTarget");
                         case PATHING + "WalkSearch.class" -> Files.readAllBytes(classes.resolve(name));
-                        case "com/coflnet/flipper/FlipperConfig.class" -> mergeMethods(read(jar, entry),
-                                Files.readAllBytes(classes.resolve(name)), "isBlocked");
+                        case "com/coflnet/flipper/FlipperConfig.class",
+                             "com/coflnet/flipper/trading/BazaarChatEvent.class",
+                             "com/coflnet/flipper/trading/BazaarDailyLimit.class",
+                             "com/coflnet/flipper/trading/BazaarDailyLimit$1.class",
+                             "com/coflnet/flipper/trading/BazaarDailyLimit$Data.class" -> Files.readAllBytes(classes.resolve(name));
                         case "com/coflnet/flipper/trading/Trader.class" -> mergeMethods(read(jar, entry),
                                 Files.readAllBytes(classes.resolve(name)), "isAhPriority", "closeBazaarGui",
                                 "handOverGui", "createSellOfferFromInventory", "bazaarProductId", "placeBuyOrder",
-                                "itemModePlans", "onChatEvent");
+                                "itemModePlans", "onChatEvent", "sendCommand", "lambda$sendCommand$0", "searchProductOnce", "fitsDailyBudget", "placeNewBuyOrders", "replaceWorstOrderIfWorthwhile", "processBuyEntry",
+                                "click", "clickDelay", "clickByName", "clickExactName", "currentGui", "lambda$currentGui$0",
+                                "openInventoryProduct", "lambda$openInventoryProduct$0", "rightClickInventoryProduct", "openSellForm",
+                                "clickMenuButton", "lambda$clickMenuButton$0", "submitFlip", "cancelInOptions", "listClaimed",
+                                "confirmCancel", "cancelBuyOrder", "cancelBuyOrdersBatch", "cancelSellOffer");
                         case "com/coflnet/flipper/trading/ScreenUtil.class" -> patchOrderScan(read(jar, entry),
                                 Files.readAllBytes(classes.resolve(name)));
                         case "com/coflnet/ahflipper/AhFlipperMod.class" -> mergeMethods(read(jar, entry),
                                 Files.readAllBytes(classes.resolve(name)), "isBusy");
                         case "com/coflnet/ahflipper/AutomationGate.class",
                              "com/coflnet/mixin/FlipperSignFillMixin.class" -> Files.readAllBytes(classes.resolve(name));
-                        case MODULES + ".class" -> mergeMethods(patch(read(jar, entry)), Files.readAllBytes(classes.resolve(name)),
-                                "<clinit>", "npcFlipper", "npcFlipperSettings", "lambda$npcFlipperSettings$0", "lambda$npcFlipperSettings$1");
+                        case MODULES + ".class" -> mergeMethods(patchBazaarSettings(patch(read(jar, entry))), Files.readAllBytes(classes.resolve(name)),
+                                "<clinit>", "npcFlipperSettings", "lambda$npcFlipperSettings$0", "lambda$npcFlipperSettings$1");
                         case "com/coflnet/mining/bot/RouteWalker.class", "com/coflnet/mining/bot/DwarvenMiner.class",
                              "com/coflnet/mining/bot/DwarvenMiner$State.class", "com/coflnet/mining/bot/DwarvenMiner$1.class",
                              PATHING + "SneakControl.class" -> Files.readAllBytes(classes.resolve(name));
@@ -131,6 +138,24 @@ public final class BuildPathfinderDiagnostics {
                 }
             }
         }
+    }
+
+    private static byte[] patchBazaarSettings(byte[] original) {
+        var reader = new ClassReader(original);
+        var type = new ClassNode();
+        reader.accept(type, 0);
+        for (var method : type.methods) {
+            if (!method.name.startsWith("lambda$bazaarFlipper$")) continue;
+            for (var insn : method.instructions) {
+                if (!(insn instanceof LdcInsnNode literal) || !"Item mode".equals(literal.cst)) continue;
+                var before = new InsnList();
+                before.add(new InsnNode(DUP));
+                before.add(new MethodInsnNode(INVOKESTATIC, MODULES, "npcFlipperSettings", "(L" + MODULES + "$Builder;)V", false));
+                method.instructions.insertBefore(insn, before);
+                return writeType(reader, type);
+            }
+        }
+        throw new IllegalStateException("Bazaar settings builder missing");
     }
 
     private static byte[] patchOrderScan(byte[] original, byte[] compiled) {

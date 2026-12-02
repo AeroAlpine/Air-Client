@@ -15,6 +15,7 @@ import java.util.Map;
 
 public class FlipperConfig {
     public double taxPercent = 1.25;
+    public boolean npcFlipping;
     public int maxOrders = 14;
     public long reserveCoins = 1_000_000L;
     public double minMarginPercent = 0.5;

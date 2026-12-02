@@ -25,6 +25,13 @@ final class NpcFlipProgress {
     private long coins;
     private Batch batch = Batch.NONE;
     private int refundQuantity;
+    private Double flipUnitPrice;
+    private String productId = "HARD_STONE";
+    private int pendingUnits;
+    String productId() { return productId == null ? "HARD_STONE" : productId; }
+    void select(String id) throws IOException { productId = id; save(); }
+    void nextClaim() throws IOException { claimed = false; claimBefore = null; save(); }
+    void saleSent(int units) throws IOException { pendingUnits = units; saleSent(); }
     private boolean npcRefused;
     private boolean pendingSale;
     private boolean claimed;
@@ -67,6 +74,23 @@ final class NpcFlipProgress {
 
     Batch batch() { return batch; }
     int refundQuantity() { return refundQuantity; }
+
+    void startFlip(int quantity) throws IOException {
+        flipUnitPrice = 0.0;
+        batch(Batch.FLIP, quantity);
+    }
+
+    void expectFlipPrice(double price) throws IOException {
+        flipUnitPrice = price;
+        save();
+    }
+
+    boolean matchesFlipOffer(double price, long quantity) {
+        // Older ledgers used a one-coin listing and did not store its price.
+        double expectedPrice = flipUnitPrice == null ? 1.0 : flipUnitPrice;
+        return expectedPrice > 0 && price == expectedPrice
+                && (refundQuantity == 0 ? quantity <= NpcFlipper.ORDER_SIZE : quantity == refundQuantity);
+    }
     long sold() { return coins; }
     boolean atLimit() { return npcRefused || coins > LIMIT - NPC_PRICE; }
     boolean saleUnconfirmed() { return pendingSale; }
@@ -92,6 +116,7 @@ final class NpcFlipProgress {
     void batch(Batch next, int quantity) throws IOException {
         batch = next;
         if (next == Batch.NONE) {
+            flipUnitPrice = null;
             claimed = false;
             claimBefore = null;
             replacementTarget = 0;
@@ -119,7 +144,11 @@ final class NpcFlipProgress {
     void saleConfirmed(long gross, boolean confirmedOwn) throws IOException {
         roll();
         coins = Math.min(LIMIT, coins + Math.min(gross, LIMIT));
-        if (confirmedOwn) pendingSale = false;
+        if (confirmedOwn) {
+            pendingSale = false;
+            refundQuantity = Math.max(0, refundQuantity - pendingUnits);
+            pendingUnits = 0;
+        }
         save();
     }
 
