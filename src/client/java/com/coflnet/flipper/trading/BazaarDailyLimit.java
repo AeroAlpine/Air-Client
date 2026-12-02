@@ -18,7 +18,7 @@ public final class BazaarDailyLimit {
     public static synchronized long remaining() {
         ensureLoaded();
         rollIfNeeded();
-        return buyReached || sellReached ? 0 : Math.max(0, LIMIT_COINS - buyCoins - sellCoins);
+        return buyReached || sellReached ? 0 : Math.max(0, LIMIT_COINS - buyCoins - sellCoins - coopCoins);
     }
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static java.util.UUID account;
@@ -29,6 +29,8 @@ public final class BazaarDailyLimit {
     private static boolean buyReached;
     private static boolean sellReached;
     private static long resetAt;
+    /** Orders other co-op members created today (seen as new rows): Hypixel counts the co-op. */
+    private static long coopCoins;
 
     private BazaarDailyLimit() {
     }
@@ -67,6 +69,7 @@ public final class BazaarDailyLimit {
                     buyReached = data.buyReached;
                     sellReached = data.sellReached;
                     resetAt = data.resetAt;
+                    coopCoins = Math.max(0L, data.coop);
                     buyFraction = data.buyFraction;
                     sellFraction = data.sellFraction;
                     incomplete = data.version < 2 || data.incomplete;
@@ -88,6 +91,7 @@ public final class BazaarDailyLimit {
             sellCoins = 0L;
             buyReached = false;
             sellReached = false;
+            coopCoins = 0L;
             resetAt = System.currentTimeMillis();
             save();
         }
@@ -145,16 +149,34 @@ public final class BazaarDailyLimit {
         return sellCoins;
     }
 
+    /** Hypixel refused buy orders today, or the tracked volume used up the whole limit. */
     public static synchronized boolean buyLimitReached() {
         ensureLoaded();
         rollIfNeeded();
-        return remaining() == 0;
+        return buyReached || volumeLeft() == 0;
     }
 
+    /**
+     * Hypixel refused selling today, or the tracked volume used up the whole limit. A refused
+     * buy order alone does not stop selling (the items in the inventory can still be listed).
+     */
     public static synchronized boolean sellLimitReached() {
         ensureLoaded();
         rollIfNeeded();
-        return remaining() == 0;
+        return sellReached || volumeLeft() == 0;
+    }
+
+    private static long volumeLeft() {
+        return Math.max(0, LIMIT_COINS - buyCoins - sellCoins - coopCoins);
+    }
+
+    /** Value of orders a co-op member just created (new rows in the co-op order menu). */
+    static synchronized void addCoopVolume(long coins) {
+        if (coins <= 0) return;
+        ensureLoaded();
+        rollIfNeeded();
+        coopCoins += coins;
+        save();
     }
 
     /** No new buy orders: either they are refused, or what they buy could not be listed today. */
@@ -176,8 +198,9 @@ public final class BazaarDailyLimit {
 
     public static synchronized String summary() {
         long left = remaining();
-        return (incomplete ? "≈ " : "") + ScreenUtil.formatCoins(buyCoins + sellCoins) + "/15B"
+        return (incomplete ? "≈ " : "") + ScreenUtil.formatCoins(buyCoins + sellCoins + coopCoins) + "/15B"
                 + " · Buy " + ScreenUtil.formatCoins(buyCoins) + " · Sell " + ScreenUtil.formatCoins(sellCoins)
+                + (coopCoins > 0 ? " · Coop " + ScreenUtil.formatCoins(coopCoins) : "")
                 + (left == 0 ? " · Limit" : "");
     }
 
@@ -197,6 +220,7 @@ public final class BazaarDailyLimit {
             data.buyReached = buyReached;
             data.sellReached = sellReached;
             data.resetAt = resetAt;
+            data.coop = coopCoins;
             Path temp = path.resolveSibling(path.getFileName() + ".tmp");
             Files.writeString(temp, GSON.toJson(data), StandardCharsets.UTF_8);
             try {
@@ -219,6 +243,7 @@ public final class BazaarDailyLimit {
         String day;
         long buy;
         long sold;
+        long coop;
         boolean buyReached;
         boolean sellReached;
         long resetAt;

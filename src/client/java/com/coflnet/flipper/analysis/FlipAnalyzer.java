@@ -14,7 +14,11 @@ import java.util.Set;
 
 public class FlipAnalyzer {
 
-    public static class FlipPlan {
+    public static class FlipPlan implements Cloneable {
+        private FlipPlan copy() {
+            try { return (FlipPlan) super.clone(); }
+            catch (CloneNotSupportedException impossible) { throw new AssertionError(impossible); }
+        }
         public String productId;
         public String displayName;
         public double buyPrice;
@@ -42,6 +46,17 @@ public class FlipAnalyzer {
         }
     }
 
+    public static double portfolioScore(double hourly, double roi) {
+        return hourly*(1 + .12*roi/(roi+.158));
+    }
+
+    private static void updatePortfolioRate(FlipPlan plan, MarketData.Product product) {
+        double hours = plan.qty*168/(.6*product.sellMovingWeek) + 20.0/3600
+                + plan.qty*168/(.6*product.buyMovingWeek);
+        plan.coinsPerHour=plan.expectedProfit()/hours;
+        plan.score=portfolioScore(plan.coinsPerHour,plan.marginPercent/100);
+    }
+
     private static double round1(double value) {
         return Math.round(value * 10.0) / 10.0;
     }
@@ -57,15 +72,23 @@ public class FlipAnalyzer {
         if (availableSlots <= 0) {
             return new ArrayList<>();
         }
-        List<FlipPlan> withinLimit = candidates(data, cfg, bankroll, existingProductIds, cancel, budgetMs);
+        return select(data, cfg, bankroll, existingProductIds, availableSlots,
+                candidates(data, cfg, bankroll, existingProductIds, cancel, budgetMs));
+    }
+
+    public static List<FlipPlan> select(MarketData data, FlipperConfig cfg, double bankroll,
+                                        Set<String> excluded, int availableSlots, List<FlipPlan> candidates) {
         double budgetPerItem = budgetPerItem(cfg, bankroll);
 
         double remainingCoins = bankroll;
         List<FlipPlan> result = new ArrayList<>();
-        for (FlipPlan plan : withinLimit) {
+        for (FlipPlan candidate : candidates) {
             if (result.size() >= availableSlots) {
                 break;
             }
+            if (excluded != null && excluded.contains(candidate.productId) || cfg.isBlocked(candidate.productId,candidate.displayName)) continue;
+            if (data == null || !data.products.containsKey(candidate.productId)) continue;
+            FlipPlan plan = candidate.copy();
             double affordableCoins = Math.min(remainingCoins, budgetPerItem);
             long affordable = (long) Math.floor(affordableCoins / plan.buyPrice);
             long qty = Math.min(plan.qty, affordable);
@@ -77,6 +100,7 @@ public class FlipAnalyzer {
             }
             plan.qty = qty;
             plan.stake = qty * plan.buyPrice;
+            if (cfg.craftFlipping || cfg.compactorFlipping) updatePortfolioRate(plan,data.products.get(plan.productId));
             remainingCoins -= plan.stake;
             result.add(plan);
         }
@@ -100,6 +124,12 @@ public class FlipAnalyzer {
                                             Set<String> existingProductIds,
                                             java.util.function.BooleanSupplier cancel,
                                             long budgetMs) {
+        return candidates(data,cfg,bankroll,existingProductIds,cancel,budgetMs,ScreenUtil.freeInventorySlots());
+    }
+
+    public static List<FlipPlan> candidates(MarketData data, FlipperConfig cfg, double bankroll,
+                                            Set<String> existingProductIds, java.util.function.BooleanSupplier cancel,
+                                            long budgetMs, int freeInventorySlots) {
         List<FlipPlan> plans = new ArrayList<>();
         long deadline = budgetMs > 0 ? System.currentTimeMillis() + budgetMs : 0;
         if (data == null || bankroll <= 0) {
@@ -111,7 +141,7 @@ public class FlipAnalyzer {
         if (budgetPerItem < 1) {
             return plans;
         }
-        int inventoryCapacity = Math.max(64, ScreenUtil.freeInventorySlots() * 64);
+        int inventoryCapacity = Math.max(64, freeInventorySlots * 64);
 
         for (MarketData.Product product : data.products.values()) {
             if (cancel != null && cancel.getAsBoolean()) {
@@ -168,7 +198,9 @@ public class FlipAnalyzer {
             if (deadline > 0 && System.currentTimeMillis() > deadline) {
                 break;
             }
-            BazaarPriceHistory.Snapshot history = BazaarPriceHistory.lookup(product.productId);
+            // Never blocks: an unknown history is fetched in the background and the item is
+            // considered in a later analysis (the old blocking lookup cut every analysis short).
+            BazaarPriceHistory.Snapshot history = BazaarPriceHistory.cachedOrPrefetch(product.productId);
             if (cfg.requireHistoricalPrice) {
                 if (history == null || history.volume < cfg.minHistoryVolume) {
                     continue;
@@ -290,6 +322,10 @@ public class FlipAnalyzer {
             plan.score = plan.coinsPerHour * coinsPerHourWeight * marginFactor * limitFactor;
         }
         withinLimit.removeIf(plan -> plan.score <= 0);
+        if (cfg.craftFlipping || cfg.compactorFlipping) {
+            for (FlipPlan plan:withinLimit) updatePortfolioRate(plan,data.products.get(plan.productId));
+            withinLimit.removeIf(p -> p.coinsPerHour<cfg.minCoinsPerHour);
+        }
         withinLimit.sort(Comparator.comparingDouble((FlipPlan plan) -> plan.score).reversed());
         return withinLimit;
     }

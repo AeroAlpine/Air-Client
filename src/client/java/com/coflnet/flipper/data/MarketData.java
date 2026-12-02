@@ -9,6 +9,18 @@ public class MarketData {
 
     public static class Product {
         public String productId;
+        public record Ask(double price, long quantity) {}
+        public java.util.List<Ask> asks = java.util.List.of();
+        public double instantCost(long quantity) {
+            double cost = 0;
+            for (Ask level : asks) {
+                long take = Math.min(quantity, level.quantity());
+                cost += take * level.price();
+                quantity -= take;
+                if (quantity == 0) return cost * 1.04;
+            }
+            return Double.POSITIVE_INFINITY;
+        }
         public double bestBid;
         public double bestBidVolume;
         public double bestBidOrders;

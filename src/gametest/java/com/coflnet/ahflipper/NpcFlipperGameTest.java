@@ -53,13 +53,15 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
                 mc.gui.setScreen(screen);
                 try {
                     var all = ScreenUtil.scanAllOrders();
-                    if (all.size() != 3 || all.getFirst().amount != NpcFlipper.ORDER_SIZE)
-                        throw new AssertionError("Recorded order layout did not parse");
+                    if (all.size() != 3 || all.getFirst().amount != NpcFlipper.ORDER_SIZE
+                            || all.getFirst().filled != NpcFlipper.ORDER_SIZE)
+                        throw new AssertionError("Recorded compact 100% order did not parse");
                     var ordinary = ScreenUtil.scanOrders();
                     if (ordinary.size() != 1 || !ordinary.getFirst().itemName.equals("Coal")
                             || ScreenUtil.findOrderSlot("Hard Stone", false) != -1)
                         throw new AssertionError("Ordinary Bazaar reached reserved item");
                     checkSharedOrderScan(mc, menu, screen, player);
+                    checkCoopFillOwnership(mc, menu, player);
                     checkPausedNpcOwnership(mc, menu);
                 } finally {
                     mc.gui.setScreen(null);
@@ -109,6 +111,39 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
         tag.putString("id", "HARD_STONE");
         stack.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
         return stack;
+    }
+
+    private static void checkCoopFillOwnership(Minecraft mc, SimpleContainer menu, String player) {
+        try {
+            var chat = NpcFlipper.class.getDeclaredMethod("onChat", Minecraft.class, String.class);
+            chat.setAccessible(true);
+            var own = NpcFlipper.class.getDeclaredMethod("ownNpcOrders", Minecraft.class, List.class);
+            own.setAccessible(true);
+            var peridot = tagged(item("BUY \\uE051 Rough Peridot Gemstone", "Order amount: 71,680x",
+                    "Filled: 71.7k/71.7k 100%!", "Price per unit: 2.6 coins",
+                    "You have 71.7k items to claim!"), "ROUGH_PERIDOT_GEM");
+            menu.setItem(14, peridot);
+            chat.invoke(null, mc, "[Bazaar] Your Buy Order for 71,680x \\uE051 Rough Peridot Gemstone was filled!");
+            var rows = ScreenUtil.scanAllOrders();
+            var gem = rows.stream().filter(row -> row.slot == 14).findFirst().orElseThrow();
+            if (gem.filled != 71680 || gem.claimable != 71680 || !((List<?>) own.invoke(null, mc, rows)).contains(gem))
+                throw new AssertionError("Unique personal Coop fill was missed");
+            menu.setItem(15, peridot.copy());
+            rows = ScreenUtil.scanAllOrders();
+            if (((List<?>) own.invoke(null, mc, rows)).stream()
+                    .anyMatch(o -> ((ScreenUtil.GuiOrder)o).slot == 14 || ((ScreenUtil.GuiOrder)o).slot == 15))
+                throw new AssertionError("Ambiguous Coop buys matched a personal fill");
+            menu.setItem(15, item("BUY Iron Ingot", "Order amount: 24x", "Price per unit: 4.1 coins", "By: [VIP+] OtherPlayer"));
+            var foreign = ScreenUtil.scanAllOrders().stream().filter(row -> row.slot == 15).findFirst().orElseThrow();
+            if (!foreign.otherCoopMember || ScreenUtil.clickOrderSlotByIndex(15, "Iron Ingot", false, 1)
+                    || !foreign.belongsToOtherPlayer(player))
+                throw new AssertionError("Coop member's row could be modified");
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        } finally {
+            menu.setItem(14, ItemStack.EMPTY);
+            menu.setItem(15, ItemStack.EMPTY);
+        }
     }
 
     private static void checkPausedNpcOwnership(Minecraft mc, SimpleContainer menu) {

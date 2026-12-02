@@ -272,6 +272,7 @@ public final class ScreenUtil {
 
     public static class GuiOrder {
         public String itemName;
+        public String productId;
         public boolean sellSide;
         public double unitPrice;
         public long amount;
@@ -279,6 +280,12 @@ public final class ScreenUtil {
         public long claimable;
         public boolean coinsClaimable;
         public int slot;
+        public String owner;
+        public boolean otherCoopMember;
+
+        public boolean belongsToOtherPlayer(String player) {
+            return owner != null && !owner.equalsIgnoreCase(player);
+        }
 
         /** Items not filled yet (what a cancel gives back for a sell offer). */
         public long remaining() {
@@ -287,7 +294,11 @@ public final class ScreenUtil {
     }
 
     public static List<GuiOrder> scanOrders() {
-        var orders = sync(ScreenUtil::scanNonReservedOrdersOnClient);
+        return scanOrders(false);
+    }
+
+    static List<GuiOrder> scanOrders(boolean offerToNpc) {
+        var orders = sync(() -> scanNonReservedOrdersOnClient(offerToNpc));
         return orders == null ? new ArrayList<>() : orders;
     }
 
@@ -305,9 +316,27 @@ public final class ScreenUtil {
                 && order.slot >= 0 && order.slot < containerSize(screen) && reservedStack(itemAt(screen, order.slot));
     }
 
-    private static List<GuiOrder> scanNonReservedOrdersOnClient() {
+    public static boolean completeOrderPage(int parsedRows) {
+        return Boolean.TRUE.equals(sync(()-> {
+            if (!(Minecraft.getInstance().gui.screen() instanceof AbstractContainerScreen<?> s)
+                    || readScreen()!=BzScreen.ORDERS || !hasButton(s,"Close") || hasButton(s,"Next Page")) return false;
+            int labeled=0;
+            for (int i=0;i<containerSize(s);i++) {
+                String name=cleanName(itemAt(s,i).getHoverName().getString()).strip().toLowerCase(java.util.Locale.ROOT);
+                if (name.startsWith("buy ") || name.startsWith("sell ")) labeled++;
+            }
+            return labeled<=parsedRows;
+        }));
+    }
+
+    static boolean ordersListReady() {
+        return currentScreen() == BzScreen.ORDERS && findButton("Close") >= 0;
+    }
+
+    private static List<GuiOrder> scanNonReservedOrdersOnClient(boolean offerToNpc) {
         var orders = scanAllOrders();
         com.coflnet.ahflipper.NpcFlipper.observeBazaarOrders(orders);
+        if (offerToNpc) com.coflnet.ahflipper.NpcFlipper.takeScannedOrders(orders);
         for (var it = orders.iterator(); it.hasNext();) {
             if (isNpcOrder(it.next())) it.remove();
         }
@@ -327,9 +356,7 @@ public final class ScreenUtil {
                 if (stack.isEmpty() || stack.getItem() == Items.STAINED_GLASS_PANE.black()) {
                     continue;
                 }
-                if (stack.getItem() == Items.ARROW) {
-                    break;
-                }
+                // Arrows are tradable products too. Navigation controls are filtered by name and lore.
                 if (stack.getCustomName() == null) {
                     continue;
                 }
@@ -345,45 +372,28 @@ public final class ScreenUtil {
                 boolean hasSellPrefix = lowerTitle.startsWith("sell ");
                 boolean loreLooksLikeOrder = false;
                 boolean sawClaimLine = false;
-                long filledPct = -1;
-                long filledFromRatio = 0;
-                StringBuilder loreDump = new StringBuilder();
+                double filledPct = -1;
+                long filledFromRatio = -1;
+                long totalFromRatio = 0;
                 for (Component line : lore.lines()) {
                     String text = cleanName(line.getString());
                     String lower = text.toLowerCase();
-                    if (loreDump.length() < 300) {
-                        loreDump.append(text).append(" // ");
-                    }
+                    if (lower.startsWith("by:")) order.owner = orderOwner(text);
                     if (lower.contains("to claim") || lower.contains("click to claim")) {
                         sawClaimLine = true;
-                        long n = parseFirstNumber(text);
-                        if (n > 0) {
-                            order.claimable = n;
-                        }
-                        if (lower.contains("coins")) {
-                            order.coinsClaimable = true;
-                        }
+                        order.claimable = Math.max(order.claimable, firstQuantity(text));
+                        if (lower.contains("coins")) order.coinsClaimable = true;
                         loreLooksLikeOrder = true;
                     }
-                    if (lower.contains("filled")) {
-                        int colon = text.indexOf(':');
-                        int slash = text.indexOf('/');
-                        if (colon >= 0 && slash > colon + 1) {
-                            try {
-                                filledFromRatio = Long.parseLong(text.substring(colon + 1, slash).replace(",", "").trim());
-                                String after = text.substring(slash + 1);
-                                long total = parseFirstNumber(after);
-                                if (total > 0) {
-                                    order.amount = total;
-                                }
-                            } catch (NumberFormatException ignored) {
-                            }
-                        } else if (text.contains("%")) {
-                            filledPct = parseNumberBefore(text, '%');
-                        }
+                    var fill = FILL_RATIO.matcher(text);
+                    if (fill.find()) {
+                        filledFromRatio = abbreviatedQuantity(fill.group(1), fill.group(2));
+                        totalFromRatio = abbreviatedQuantity(fill.group(3), fill.group(4));
+                        if (fill.group(5) != null) filledPct = percentage(fill.group(5));
                         loreLooksLikeOrder = true;
-                    } else if (text.contains("%") && (lower.contains("fill") || lower.contains("progress"))) {
-                        filledPct = parseNumberBefore(text, '%');
+                    } else if (lower.contains("filled") || lower.contains("progress")) {
+                        var percentage = FILL_PERCENT.matcher(text);
+                        if (percentage.find()) filledPct = percentage(percentage.group(1));
                         loreLooksLikeOrder = true;
                     }
                     if (lower.contains("order amount")) {
@@ -420,33 +430,70 @@ public final class ScreenUtil {
                 } else {
                     order.itemName = title.trim();
                 }
-                if (filledFromRatio > 0) {
-                    order.filled = filledFromRatio;
-                } else if (filledPct > 0 && order.amount > 0) {
-                    order.filled = filledPct * order.amount / 100;
-                }
+                var extra = stack.get(DataComponents.CUSTOM_DATA);
+                order.productId = extra == null ? "" : extra.copyTag().getStringOr("id","");
+                if (order.productId.isBlank() || order.productId.equals("ENCHANTED_BOOK"))
+                    order.productId = com.coflnet.flipper.data.ItemNames.productId(order.itemName);
+                if (order.amount <= 0) order.amount = totalFromRatio;
+                order.filled = filledQuantity(order.amount, filledFromRatio, filledPct);
                 if (order.claimable <= 0 && sawClaimLine) {
                     order.claimable = order.filled > 0 ? order.filled : order.amount;
                 }
-                if (order.claimable <= 0 && order.filled >= order.amount && order.amount > 0) {
-                    order.claimable = order.amount;
+                if (!order.sellSide && order.amount > 0) {
+                    order.claimable = Math.min(order.amount, order.claimable);
+                    if (order.claimable <= 0 && order.filled >= order.amount) order.claimable = order.amount;
                 }
-                if (order.unitPrice > 0 && order.amount > 0) {
-                    System.out.println("[Flipper] ScanOrder: " + order.itemName
-                            + " sell=" + order.sellSide + " unit=" + order.unitPrice
-                            + " amt=" + order.amount + " filled=" + order.filled
-                            + " claim=" + order.claimable + " coins=" + order.coinsClaimable
-                            + " lore=" + loreDump);
-                    list.add(order);
-                } else {
-                    System.out.println("[Flipper] ScanOrder übersprungen: " + title
-                            + " unit=" + order.unitPrice + " amt=" + order.amount
-                            + " lore=" + loreDump);
-                }
+                if (order.owner != null && order.owner.isBlank()) order.owner = null;
+                if (client.player != null) order.otherCoopMember = order.belongsToOtherPlayer(client.player.getGameProfile().name());
+                if (order.unitPrice > 0 && order.amount > 0) list.add(order);
             }
             return list;
         });
         return result == null ? new ArrayList<>() : result;
+    }
+
+    private static final java.util.regex.Pattern FILL_RATIO = java.util.regex.Pattern.compile(
+            "(?i)^Filled:\\s*([\\d,.]+)([kmb]?)\\s*/\\s*([\\d,.]+)([kmb]?)(?:\\s*\\(?\\s*([\\d.]+)%)?");
+    private static final java.util.regex.Pattern FILL_PERCENT = java.util.regex.Pattern.compile("([\\d.]+)%");
+    private static final java.util.regex.Pattern QUANTITY = java.util.regex.Pattern.compile("([\\d,.]+)([kmb]?)",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    public static String orderOwner(String line) {
+        return cleanName(line).substring(3).replaceFirst("^(?:\\s*\\[[^]]+\\])*\\s*", "").trim();
+    }
+
+    static long filledQuantity(long total, long ratio, double percent) {
+        if (total <= 0) return 0;
+        if (percent >= 100) return total;
+        long estimate = ratio >= 0 ? ratio : Math.round(total * Math.max(0, percent) / 100);
+        return Math.min(percent >= 0 ? total - 1 : total, estimate);
+    }
+
+    private static double percentage(String value) {
+        try {
+            return Double.parseDouble(value);
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    private static long firstQuantity(String text) {
+        var matcher = QUANTITY.matcher(text);
+        return matcher.find() ? abbreviatedQuantity(matcher.group(1), matcher.group(2)) : 0;
+    }
+
+    private static long abbreviatedQuantity(String number, String suffix) {
+        try {
+            long scale = switch (suffix.toLowerCase(java.util.Locale.ROOT)) {
+                case "k" -> 1_000;
+                case "m" -> 1_000_000;
+                case "b" -> 1_000_000_000;
+                default -> 1;
+            };
+            return Math.round(Double.parseDouble(number.replace(",", "")) * scale);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     private static long parseFirstNumber(String text) {
@@ -476,21 +523,7 @@ public final class ScreenUtil {
         return 0;
     }
 
-    private static long parseNumberBefore(String text, char marker) {
-        int index = text.indexOf(marker);
-        if (index < 0) {
-            return 0;
-        }
-        java.util.regex.Matcher matcher = java.util.regex.Pattern
-                .compile("([\\d,]+(?:\\.\\d+)?)\\s*" + marker).matcher(text);
-        if (matcher.find()) {
-            try {
-                return (long) Double.parseDouble(matcher.group(1).replace(",", ""));
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return 0;
-    }
+
 
     public static boolean clickConfirmItem(String acceptContains) {
         return Boolean.TRUE.equals(sync(() -> {
@@ -587,6 +620,18 @@ public final class ScreenUtil {
         boolean sideMatches = sellSide ? hasSell : (hasBuy || !hasSell);
         if (!sideMatches) {
             return false;
+        }
+        var player = Minecraft.getInstance().player;
+        var orderLore = stack.get(DataComponents.LORE);
+        if (player != null && orderLore != null) {
+            String nameOfPlayer = player.getGameProfile().name();
+            for (Component line : orderLore.lines()) {
+                String text = cleanName(line.getString());
+                if (text.regionMatches(true, 0, "By:", 0, 3)) {
+                    String owner = orderOwner(text);
+                    if (!owner.isBlank() && !owner.equalsIgnoreCase(nameOfPlayer)) return false;
+                }
+            }
         }
         if (lower.startsWith("buy ") || lower.startsWith("sell ")) {
             return true;

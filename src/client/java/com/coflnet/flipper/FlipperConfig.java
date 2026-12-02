@@ -16,7 +16,22 @@ import java.util.Map;
 public class FlipperConfig {
     public double taxPercent = 1.25;
     public boolean npcFlipping;
+    public volatile boolean normalFlipping = true;
+    public volatile boolean craftFlipping = true;
+    public volatile boolean craftAuction = true;
+    public volatile boolean compactorFlipping;
+    public double craftMinHourlyMillions = 10;
+    public double craftMinRoiPercent = 10;
+    public volatile double craftMaxInvestmentMillions = 50;
+    public double craftInstaPremiumPercent = 15;
+    public int craftStoragePage = 1;
+    public double npcVolumeSharePercent = 60;
     public int maxOrders = 14;
+    /**
+     * Whether Hypixel counts co-op members' orders toward our order limit. Null until the
+     * flipper learned it (limit message below the limit, or more rows than the limit).
+     */
+    public Boolean coopOrdersCount;
     public long reserveCoins = 1_000_000L;
     public double minMarginPercent = 0.5;
     public double maxMarginPercent = 25.0;
@@ -272,6 +287,10 @@ public class FlipperConfig {
         FlipperConfig defaults = new FlipperConfig();
         defaults.configVersion = CURRENT_CONFIG_VERSION;
         return defaults;
+    }
+
+    public boolean fitsCraftInvestment(double cost) {
+        return Double.isFinite(cost) && cost >= 0 && cost <= craftMaxInvestmentMillions * 1_000_000;
     }
 
     public void save() {

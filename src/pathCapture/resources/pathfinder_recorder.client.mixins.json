@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "com.airclient.pathcapture.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["CaptureConnectionMixin", "CapturePacketsMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,5 +1,6 @@
 package com.coflnet.mixin;
 
+import com.coflnet.interactions.PathfinderCapture;
 import com.coflnet.pathing.PathRecorder;
 import com.coflnet.pathing.PathPacketTrace;
 import net.minecraft.client.Minecraft;
@@ -46,6 +47,7 @@ public class PathSetbackMixin {
             return;
         }
         cofl$hasBefore = false;
+        PathfinderCapture.correction(client, packet, cofl$beforeX, cofl$beforeY, cofl$beforeZ);
         try {
             PathRecorder.onServerTeleport(client, cofl$beforeX, cofl$beforeY, cofl$beforeZ);
         } catch (RuntimeException e) {

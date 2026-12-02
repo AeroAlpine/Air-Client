@@ -26,6 +26,7 @@
       "com.coflnet.CoflModClient",
       "com.coflnet.pathing.PathVisuals",
       "com.coflnet.interactions.AirMapRecorder",
+      "com.coflnet.interactions.PathfinderCaptureInitializer",
       "com.coflnet.ahflipper.NpcFlipper"
     ],
     "main": [

@@ -136,6 +136,7 @@ public final class BazaarFlipScreen extends Screen {
                 + " §8listed item(s), marked §a★";
         RenderUtils.drawString(context, itemMode, panelX + 12, panelY + 36, 0xFFB8B8C8);
 
+        RenderUtils.drawString(context, com.coflnet.flipper.trading.Trader.modules(), panelX+12, panelY+48, 0xFFD0DED7);
         int tableTop = panelY + HEADER_HEIGHT - 12;
         RenderUtils.drawString(context, "§8ITEM", panelX + 32, tableTop, 0xFF808080);
         RenderUtils.drawString(context, "§8BUY ORDER → SELL OFFER · FLOW", panelX + 158, tableTop, 0xFF808080);
