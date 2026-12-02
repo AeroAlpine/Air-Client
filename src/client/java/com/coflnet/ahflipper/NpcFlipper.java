@@ -161,13 +161,12 @@ public final class NpcFlipper implements ClientModInitializer {
     public static String dailyUsage() { return ScreenUtil.formatCoins(sold) + " / 200M"; }
     public static boolean isReservedItem(String idOrName) {
         if (idOrName == null) return false;
-        String key = plain(ScreenUtil.cleanName(idOrName));
-        if (key.equalsIgnoreCase("Hard Stone") || key.equals(RAW) || key.equals(ENCHANTED)
-                || key.equalsIgnoreCase("Enchanted Hard Stone")) return true;
-        for (Product p : Product.values()) {
-            if ((enabled || progress != null && progress.batch() != Batch.NONE && p == active())
-                    && (p == Product.lookup(key) || p.units(key) > 0)) return true;
-        }
+        String key = plain(ScreenUtil.cleanName(idOrName))
+                .replaceFirst("(?i)^(?:BUY|SELL)\\s+", "").replaceFirst("(?i)\\s+x[0-9,]+$", "")
+                .toUpperCase(Locale.ROOT).replace(' ', '_');
+        if (key.endsWith("_GEMSTONE")) key = key.substring(0, key.length() - "STONE".length());
+        if (RAW.equals(key) || ENCHANTED.equals(key)) return true;
+        for (Product p : Product.values()) if (p.units(key) > 0) return true;
         return false;
     }
 
@@ -284,7 +283,7 @@ public final class NpcFlipper implements ClientModInitializer {
     public static void observeBazaarOrders(List<ScreenUtil.GuiOrder> orders) {
         Minecraft client = Minecraft.getInstance();
         if (ordersScreenReady(client)) reservedRows = (int) orders.stream()
-                .filter(o -> isReservedItem(o.itemName)).count();
+                .filter(ScreenUtil::isNpcOrder).count();
         if (!enabled || !waitingForOrders || lease != null || client.player == null
                 || orderLevel != client.level || progress == null || !ordersScreenReady(client)) return;
         var buys = ownNpcOrders(client, orders).stream().filter(order -> !order.sellSide).toList();
@@ -534,8 +533,7 @@ public final class NpcFlipper implements ClientModInitializer {
             return;
         }
         if (filled != null) {
-            progress.select(itemId(slotItem(client, filled.slot)));
-            progress.startFlip((int) filled.amount);
+            progress.startFlip(itemId(slotItem(client, filled.slot)), (int) filled.amount);
             if (click(client, filled.slot, 1, Step.FLIP_OPTIONS)) {
                 flipQuote = requestFlipQuote();
                 deadline = System.currentTimeMillis() + FLIP_QUOTE_TIMEOUT;
@@ -735,7 +733,7 @@ public final class NpcFlipper implements ClientModInitializer {
             } else if (step == Step.FLIP_ACK && text.equals("[Bazaar] You are overbidding too much!")) {
                 progress.expectFlipPrice(0);
                 finish(client, "Bazaar hat den Flippreis abgelehnt. Prüfe den Markt erneut.", PASS_INTERVAL);
-            } else if (step == Step.FLIP_ACK && flipAcknowledged(text)) {
+            } else if (step == Step.FLIP_ACK && recordFlipReceipt(text)) {
                 set(Step.ORDERS, 450, SCREEN_TIMEOUT);
             } else if (step == Step.CANCEL_ACK && lower.contains("cancelled")
                     && lower.contains(active().name.toLowerCase(Locale.ROOT)) && lower.contains("sell offer")) {
@@ -755,10 +753,14 @@ public final class NpcFlipper implements ClientModInitializer {
         }
     }
 
-    private static boolean flipAcknowledged(String text) {
+    private static boolean recordFlipReceipt(String text) throws IOException {
         var event = BazaarChatEvent.parse(text);
-        return event != null && event.type == BazaarChatEvent.Type.FLIPPED
-                && active().name.equalsIgnoreCase(plain(event.item)) && event.qty == progress.refundQuantity();
+        if (event == null || event.type != BazaarChatEvent.Type.FLIPPED
+                || !active().name.equalsIgnoreCase(plain(event.item))
+                || event.qty <= 0 || event.qty > progress.refundQuantity()) return false;
+        // A previously claimed part is excluded from the sell offer created by the server.
+        if (event.qty < progress.refundQuantity()) progress.batch(Batch.FLIP, (int) event.qty);
+        return true;
     }
 
     private static boolean buyAcknowledged(String text) {

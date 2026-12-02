@@ -44,7 +44,7 @@ public final class BuildPathfinderDiagnostics {
     private static final String HIGH_INPUTS = "Lbaritone/pathing/movement/CalculationContext;IIILnet/minecraft/core/Direction;";
     private static final String MOVE_RESULT = "baritone/utils/pathing/MutableMoveResult";
     private static final String BASELINE = "0.4.1-ahfix.1";
-    private static final String VERSION = "0.4.1-ahfix.diagnostics.22";
+    private static final String VERSION = "0.4.1-ahfix.diagnostics.23";
 
     public static void main(String[] args) throws IOException {
         if (args.length != 3) throw new IllegalArgumentException("Expected original JAR, compiled client classes, output JAR");
@@ -83,7 +83,7 @@ public final class BuildPathfinderDiagnostics {
                                 Files.readAllBytes(classes.resolve(name)), "isAhPriority", "closeBazaarGui",
                                 "handOverGui", "createSellOfferFromInventory", "bazaarProductId", "placeBuyOrder",
                                 "itemModePlans", "onChatEvent", "sendCommand", "lambda$sendCommand$0", "searchProductOnce", "fitsDailyBudget", "placeNewBuyOrders", "replaceWorstOrderIfWorthwhile", "processBuyEntry",
-                                "click", "clickDelay", "clickByName", "clickExactName", "currentGui", "lambda$currentGui$0",
+                                "isNpcTrade", "maybeReconcile", "click", "clickDelay", "clickByName", "clickExactName", "currentGui", "lambda$currentGui$0",
                                 "openInventoryProduct", "lambda$openInventoryProduct$0", "rightClickInventoryProduct", "openSellForm",
                                 "clickMenuButton", "lambda$clickMenuButton$0", "submitFlip", "cancelInOptions", "listClaimed",
                                 "confirmCancel", "cancelBuyOrder", "cancelBuyOrdersBatch", "cancelSellOffer");
@@ -163,7 +163,7 @@ public final class BuildPathfinderDiagnostics {
         var type = new ClassNode();
         reader.accept(type, 0);
         method(type, "scanOrders", "()Ljava/util/List;").name = "scanAllOrders";
-        return mergeMethods(writeType(reader, type), compiled, "scanOrders", "scanNonReservedOrdersOnClient", "findOrderSlot");
+        return mergeMethods(writeType(reader, type), compiled, "scanOrders", "scanNonReservedOrdersOnClient", "isNpcOrder", "reservedStack", "matchesOrderEntry", "findOrderSlot");
     }
 
     private static byte[] patchMixinList(byte[] bytes) {

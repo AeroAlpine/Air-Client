@@ -39,6 +39,7 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
             context.waitTicks(2);
             context.runOnClient(mc -> {
                 checkDailyLedger();
+                checkLockedLedger();
                 checkBazaarAccounting();
                 checkPriority();
                 var menu = new SimpleContainer(27);
@@ -59,6 +60,7 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
                             || ScreenUtil.findOrderSlot("Hard Stone", false) != -1)
                         throw new AssertionError("Ordinary Bazaar reached reserved item");
                     checkSharedOrderScan(mc, menu, screen, player);
+                    checkPausedNpcOwnership(mc, menu);
                 } finally {
                     mc.gui.setScreen(null);
                 }
@@ -94,6 +96,7 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
         System.out.println("PASS NPC order wait uses chat or shared scan before idle fallback");
         System.out.println("PASS NPC handles a manually filled order and opens the stash after a returned stack");
         System.out.println("PASS NPC stash acknowledgement, single sack visit, replacement handoff and hotkey");
+        System.out.println("PASS NPC ownership after pause and locked Windows ledger recovery");
         System.out.println("PASS gemstone product navigation, claimed-stack right click and flip retry");
         System.out.println("PASS Four NPC slots, embedded setting, three gemstone sack sales, combined daily budget");
         System.out.println("PASS NPC uses the best sell offer and persists the matching cancellation price");
@@ -106,6 +109,62 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
         tag.putString("id", "HARD_STONE");
         stack.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
         return stack;
+    }
+
+    private static void checkPausedNpcOwnership(Minecraft mc, SimpleContainer menu) {
+        try {
+            var enabled = npcField("enabled");
+            boolean before = NpcFlipper.isEnabled();
+            try {
+                for (boolean running : List.of(true, false)) {
+                    enabled.setBoolean(null, running);
+                    for (String gem : List.of("Amethyst", "Peridot", "Sapphire")) {
+                        for (String tier : List.of("Rough", "Flawed", "Fine")) {
+                            String name = tier + " " + gem + " Gemstone";
+                            String id = (tier + "_" + gem + "_GEM").toUpperCase(java.util.Locale.ROOT);
+                            if (!NpcFlipper.isReservedItem(id) || !NpcFlipper.isReservedItem("§f\uE008 " + name))
+                                throw new AssertionError("Gem escaped reservation: " + id);
+                        }
+                    }
+                    menu.setItem(14, tagged(item("BUY \uE008 Rough Amethyst Gemstone", "Order amount: 71,680x",
+                            "Filled: 71,680/71,680 100%!", "Price per unit: 1.6 coins"), "ROUGH_AMETHYST_GEM"));
+                    menu.setItem(15, tagged(item("SELL Unknown label", "Offer amount: 2,048x", "Price per unit: 3.7 coins"), "ROUGH_AMETHYST_GEM"));
+                    if (ScreenUtil.scanAllOrders().size() != 5 || ScreenUtil.scanOrders().size() != 1
+                            || ScreenUtil.clickOrderSlotByIndex(14, "Amethyst", false, 0)
+                            || ScreenUtil.clickOrderSlotByIndex(15, "Unknown label", true, 0)
+                            || ScreenUtil.findOrderSlot("Amethyst", false) >= 0)
+                        throw new AssertionError("Regular order scan or click accepted NPC goods");
+                }
+                if (NpcFlipper.isReservedItem("ROUGH_RUBY_GEM") || NpcFlipper.isReservedItem("Perfect Amethyst Gemstone"))
+                    throw new AssertionError("Unrelated items blocked");
+            } finally {
+                enabled.setBoolean(null, before);
+                menu.setItem(14, ItemStack.EMPTY);
+                menu.setItem(15, ItemStack.EMPTY);
+            }
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    private static void checkLockedLedger() {
+        if (!System.getProperty("os.name").startsWith("Windows")) return;
+        try {
+            var id = UUID.randomUUID();
+            var progress = NpcFlipProgress.load(id);
+            var path = net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir()
+                    .resolve("CoflSky/npc-flipper").resolve(id + ".json");
+            try (var lock = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ,
+                    com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
+                var release = Thread.startVirtualThread(() -> {
+                    try { Thread.sleep(35); lock.close(); }
+                    catch (Exception e) { throw new AssertionError(e); }
+                });
+                progress.startFlip("ROUGH_AMETHYST_GEM", 71680);
+                release.join();
+            }
+            var restored = NpcFlipProgress.load(id);
+            if (!restored.productId().equals("ROUGH_AMETHYST_GEM") || restored.batch() != NpcFlipProgress.Batch.FLIP
+                    || restored.refundQuantity() != 71680) throw new AssertionError("NPC batch lost after sharing violation");
+        } catch (Exception e) { throw new AssertionError(e); }
     }
 
     private static void checkSharedOrderScan(net.minecraft.client.Minecraft mc, SimpleContainer menu,
@@ -314,7 +373,7 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
             if (ownedLease == null) throw new AssertionError("Could not acquire price fixture lease");
             npcField("lease").set(null, ownedLease);
             try {
-                progress.startFlip(160);
+                progress.startFlip("HARD_STONE", 160);
                 if (progress.matchesFlipOffer(1, 160))
                     throw new AssertionError("An unsubmitted flip matched an existing 1-coin listing");
 
@@ -333,6 +392,12 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
                         || !persisted.matchesFlipOffer(0.7, 160) || persisted.matchesFlipOffer(1, 160)
                         || persisted.matchesFlipOffer(0.7, 161))
                     throw new AssertionError("Sign and recovery did not use the same exact price and amount");
+                var receipt = NpcFlipper.class.getDeclaredMethod("recordFlipReceipt", String.class);
+                receipt.setAccessible(true);
+                if ((Boolean)receipt.invoke(null, "[Bazaar] Order Flipped! 120x Coal for 12 coins of total expected profit.")
+                        || !(Boolean)receipt.invoke(null, "[Bazaar] Order Flipped! 120x Hard Stone for 12 coins of total expected profit.")
+                        || !NpcFlipProgress.load(mc.player.getUUID()).matchesFlipOffer(0.7, 120))
+                    throw new AssertionError("Partially claimed buy order did not retain the confirmed residual quantity");
             } finally {
                 progress.batch(NpcFlipProgress.Batch.NONE, 0);
                 var finish = NpcFlipper.class.getDeclaredMethod("finish", Minecraft.class, String.class, long.class);
