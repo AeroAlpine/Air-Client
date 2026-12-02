@@ -304,6 +304,13 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
                 var onChat = NpcFlipper.class.getDeclaredMethod("onChat", Minecraft.class, String.class);
                 onChat.setAccessible(true);
 
+                for (int i = 0; i < 4; i++) {
+                    progress.batch(NpcFlipProgress.Batch.STASH, NpcFlipper.ORDER_SIZE);
+                    progress.stashFinished(true);
+                    if (progress.batch() != NpcFlipProgress.Batch.REFILL)
+                        throw new AssertionError("Claimed a sack before the fifth transfer");
+                    progress.batch(NpcFlipProgress.Batch.NONE, 0);
+                }
                 progress.batch(NpcFlipProgress.Batch.STASH, NpcFlipper.ORDER_SIZE);
                 setNpcStep(step, "STASH_ACK");
                 onChat.invoke(null, mc, "You have successfully transferred your items from this stash to your sacks!");

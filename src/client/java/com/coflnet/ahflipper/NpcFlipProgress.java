@@ -26,6 +26,69 @@ final class NpcFlipProgress {
     private Batch batch = Batch.NONE;
     private int refundQuantity;
     private Double flipUnitPrice;
+    private boolean flipQuantityConfirmed;
+    private boolean recovering;
+    private boolean enchantedOffer;
+    private boolean refundSeen;
+
+    private static final int CYCLES_PER_SALE = 5;
+    private record SackStock(int cycles, int quantity) {}
+    private java.util.Map<String, SackStock> sacks = new java.util.HashMap<>();
+
+    int bufferedQuantity(String id) {
+        SackStock stock = sacks == null ? null : sacks.get(id);
+        return stock == null ? 0 : stock.quantity();
+    }
+
+    void refundSeen() throws IOException {
+        if (refundSeen) return;
+        refundSeen = true;
+        save();
+    }
+
+    void stashFinished(boolean transferred) throws IOException {
+        if (enchantedOffer) {
+            batch(Batch.SELL, refundQuantity);
+            return;
+        }
+        if (!(transferred || refundSeen) || refundQuantity <= 0) {
+            batch(Batch.REFILL, 0);
+            return;
+        }
+        if (sacks == null) sacks = new java.util.HashMap<>();
+        String id = productId();
+        SackStock previous = sacks.get(id);
+        int cycles = previous == null ? 1 : previous.cycles() + 1;
+        int quantity = bufferedQuantity(id) + refundQuantity;
+        if (cycles >= CYCLES_PER_SALE) {
+            sacks.remove(id);
+            batch(Batch.SELL, quantity);
+        } else {
+            sacks.put(id, new SackStock(cycles, quantity));
+            batch(Batch.REFILL, 0);
+        }
+    }
+
+    boolean recovering() { return recovering; }
+    boolean enchantedOffer() { return enchantedOffer; }
+
+    void recoverRefund(int quantity) throws IOException {
+        recovering = true;
+        batch(Batch.DROP, quantity);
+    }
+
+    void confirmFlipQuantity(int quantity) throws IOException {
+        flipQuantityConfirmed = true;
+        batch(Batch.FLIP, quantity);
+    }
+
+    void cancelEnchantedOffer(int quantity, double price) throws IOException {
+        productId = "HARD_STONE";
+        enchantedOffer = true;
+        flipQuantityConfirmed = true;
+        flipUnitPrice = price;
+        batch(Batch.CANCEL, quantity * NPC_PRICE);
+    }
     private String productId = "HARD_STONE";
     private int pendingUnits;
     String productId() { return productId == null ? "HARD_STONE" : productId; }
@@ -81,6 +144,10 @@ final class NpcFlipProgress {
 
     void startFlip(String id, int quantity) throws IOException {
         productId = id;
+        enchantedOffer = false;
+        flipQuantityConfirmed = false;
+        recovering = false;
+        refundSeen = false;
         flipUnitPrice = 0.0;
         batch(Batch.FLIP, quantity);
     }
@@ -93,8 +160,18 @@ final class NpcFlipProgress {
     boolean matchesFlipOffer(double price, long quantity) {
         // Older ledgers used a one-coin listing and did not store its price.
         double expectedPrice = flipUnitPrice == null ? 1.0 : flipUnitPrice;
-        return expectedPrice > 0 && price == expectedPrice
-                && (refundQuantity == 0 ? quantity <= NpcFlipper.ORDER_SIZE : quantity == refundQuantity);
+        return expectedPrice > 0 && Double.compare(price, expectedPrice) == 0
+                && quantity > 0 && quantity == offerQuantity();
+    }
+
+    boolean canMatchSmallerOffer(double price, long quantity) {
+        return batch == Batch.FLIP && !flipQuantityConfirmed && flipUnitPrice != null && flipUnitPrice > 0
+                && Double.compare(price, flipUnitPrice) == 0 && quantity > 0 && quantity < offerQuantity();
+    }
+
+    private int offerQuantity() {
+        return enchantedOffer ? refundQuantity / NPC_PRICE : refundQuantity;
+
     }
     long sold() { return coins; }
     boolean atLimit() { return npcRefused || coins > LIMIT - NPC_PRICE; }
@@ -122,6 +199,10 @@ final class NpcFlipProgress {
         batch = next;
         if (next == Batch.NONE) {
             flipUnitPrice = null;
+            flipQuantityConfirmed = false;
+            recovering = false;
+            enchantedOffer = false;
+            refundSeen = false;
             claimed = false;
             claimBefore = null;
             replacementTarget = 0;
