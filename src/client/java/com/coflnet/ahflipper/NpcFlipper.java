@@ -120,6 +120,8 @@ public final class NpcFlipper implements ClientModInitializer {
     private static long searchClickedAt;
     private static int retries;
     private static long retryAt;
+    private static long checkMissingOfferAt;
+    private static long nextMessageAt;
     private static long nextPass;
     private static boolean waitingForOrders;
     private static boolean orderChanged;
@@ -129,7 +131,7 @@ public final class NpcFlipper implements ClientModInitializer {
     private static ClientLevel orderLevel;
     private static long expectedSale;
     private static boolean stashInsertTried;
-    private static int nextDropSlot;
+    private static boolean refundObserved;
     private static NpcFlipProgress progress;
     private static UUID account;
 
@@ -190,7 +192,7 @@ public final class NpcFlipper implements ClientModInitializer {
     static void preempted(AutomationGate.Lease displaced) {
         Minecraft client = Minecraft.getInstance();
         client.execute(() -> {
-            if (lease == displaced) finish(client, "Warte auf AH", 1_000);
+            if (lease == displaced) finish(client, "Warte auf AH", 0);
         });
     }
 
@@ -211,6 +213,7 @@ public final class NpcFlipper implements ClientModInitializer {
             if (!client.player.getUUID().equals(account)) {
                 if (lease != null) finish(client, "Profilwechsel", 1_000);
                 progress = NpcFlipProgress.load(client.player.getUUID());
+                refundObserved = false;
                 account = client.player.getUUID();
             }
             progress.roll();
@@ -286,8 +289,9 @@ public final class NpcFlipper implements ClientModInitializer {
                 .filter(ScreenUtil::isNpcOrder).count();
         if (!enabled || !waitingForOrders || lease != null || client.player == null
                 || orderLevel != client.level || progress == null || !ordersScreenReady(client)) return;
-        var buys = ownNpcOrders(client, orders).stream().filter(order -> !order.sellSide).toList();
-        if (buys.stream().anyMatch(order -> isFilledBuy(client, order))
+        var own = ownNpcOrders(client, orders);
+        var buys = own.stream().filter(order -> !order.sellSide).toList();
+        if (own.stream().anyMatch(order -> isStrandedStone(client, order)) || buys.stream().anyMatch(order -> isFilledBuy(client, order))
                 || (buys.size() < lastOwnBuys || buys.size() < MAX_ORDERS && orders.size() < Math.min(14, FlipperMod.CONFIG.maxOrders) && missing(client, buys) != null) && button(client, "Next Page") < 0
                 && !BazaarDailyLimit.reached() && enoughRoomForOrder()) {
             orderChanged = true;
@@ -308,7 +312,7 @@ public final class NpcFlipper implements ClientModInitializer {
         var own = new ArrayList<ScreenUtil.GuiOrder>();
         for (var order : orders) {
             ItemStack stack = slotItem(client, order.slot);
-            if (Product.lookup(itemId(stack)) != null && ownedBy(client, stack)) own.add(order);
+            if ((Product.lookup(itemId(stack)) != null || ENCHANTED.equals(itemId(stack))) && ownedBy(client, stack)) own.add(order);
         }
         return own;
     }
@@ -329,7 +333,12 @@ public final class NpcFlipper implements ClientModInitializer {
         Screen current = client.gui.screen();
         if (current instanceof AbstractSignEditScreen || recognized(title(client))) ownedScreen = current;
         switch (step) {
-            case ORDERS -> scanOrders(client);
+            case ORDERS -> {
+                if (current == null && now > deadline - SCREEN_TIMEOUT + 1_000 && actionScreen != null) {
+                    actionScreen = null;
+                    command(client, "managebazaarorders", Step.ORDERS);
+                } else scanOrders(client);
+            }
             case PRODUCT -> {
                 int create = button(client, "Create Buy Order");
                 if (create >= 0 && productMatches(client, "Create Buy Order")) {
@@ -396,32 +405,19 @@ public final class NpcFlipper implements ClientModInitializer {
                 if (title(client).equals("order options")) click(client, button(client, "Cancel Order"), 0, Step.CANCEL_ACK);
             }
             case DROP -> {
+                if (current == ownedScreen && (title(client).contains("bazaar orders") || title(client).equals("order options"))) {
+                    close(client);
+                    return;
+                }
                 if (count(client, raw()) == 0) {
                     set(Step.PICKUP_SETTLE, DROP_SETTLE_MS, SCREEN_TIMEOUT);
-                    return;
-                }
-                if (!player.onGround() || player.getDeltaMovement().horizontalDistance() > 0.065) return;
-                if (title(client).contains("bazaar orders") || title(client).equals("order options")) {
-                    close(client);
-                    nextAction = now + 250;
-                    return;
-                }
-                if (!(current == null || current == ownedScreen && ownedScreen instanceof InventoryScreen)) return;
-                player.setXRot(AimSmoothing.step(player.getXRot(), 89f, 360f, 0.05, 22.0));
-                if (player.getXRot() < 87f) return;
-                if (current == null) {
-                    client.gui.setScreen(new InventoryScreen(player));
-                    ownedScreen = client.gui.screen();
-                }
-                if (!(ownedScreen instanceof InventoryScreen inventory)) return;
-                nextDropSlot = dropInventoryPass(client, inventory, nextDropSlot);
-                if (nextDropSlot > LAST_INVENTORY_SLOT) {
-                    close(client);
-                    set(Step.PICKUP_SETTLE, DROP_SETTLE_MS, SCREEN_TIMEOUT);
+                } else {
+                    dropRefundStacks(client, lease);
                 }
             }
             case PICKUP_SETTLE -> {
                 // Give dropped stacks time to enter the sack before emptying the material stash.
+                if (refundObserved && progress.recovering()) progress.refundSeen();
                 progress.batch(Batch.STASH, progress.refundQuantity());
                 openStash(client);
             }
@@ -429,9 +425,8 @@ public final class NpcFlipper implements ClientModInitializer {
                 if (!title(client).equals("view stash")) return;
                 int insert = button(client, "Insert Into Sacks");
                 if (insert < 0) return;
-                boolean hardStoneInStash = findMenuItem(client, raw()) >= 0
-                        || lore(slotItem(client, insert)).stream().anyMatch(line -> plain(line).endsWith(active().name));
-                if (hardStoneInStash) {
+                if (materialInStash(client, insert)) {
+                    if (progress.recovering()) progress.refundSeen();
                     if (!stashInsertTried) stashInsertTried = click(client, insert, 0, Step.STASH_ACK);
                     else if (now > deadline - 1_000)
                         pause(client, "Material bleibt im Stash. Freien Sackplatz prüfen.");
@@ -461,7 +456,7 @@ public final class NpcFlipper implements ClientModInitializer {
                 int slot = findMenuItem(client, ENCHANTED);
                 if (slot < 0) return;
                 if (lore(slotItem(client, slot)).stream().anyMatch(line -> line.startsWith("Stored: 0/"))) {
-                    if (progress.refundQuantity() < NpcFlipProgress.NPC_PRICE) completeBatch(client);
+                    if (progress.recovering() || progress.refundQuantity() < NpcFlipProgress.NPC_PRICE) completeBatch(client);
                     else if (System.currentTimeMillis() > deadline - 1_000)
                         pause(client, "Kein Enchanted Hard Stone im Sack. Komprimierung prüfen.");
                     return;
@@ -485,8 +480,7 @@ public final class NpcFlipper implements ClientModInitializer {
             }
             case STASH_ACK -> {
                 if (title(client).equals("view stash") && button(client, "Insert Into Sacks") >= 0
-                        && findMenuItem(client, raw()) < 0 && !lore(slotItem(client, button(client, "Insert Into Sacks")))
-                        .stream().anyMatch(line -> plain(line).endsWith(active().name))) stashTransferred(client);
+                        && !materialInStash(client, button(client, "Insert Into Sacks"))) stashTransferred(client);
             }
             default -> { /* Wait for the server message. */ }
         }
@@ -498,30 +492,47 @@ public final class NpcFlipper implements ClientModInitializer {
         var all = ScreenUtil.scanAllOrders();
         var own = ownNpcOrders(client, all);
 
-        if (progress.batch() == Batch.FLIP || progress.batch() == Batch.CANCEL) {
-            var sales = own.stream()
-                    .filter(order -> raw().equals(itemId(slotItem(client, order.slot))))
-                    .filter(order -> order.sellSide && progress.matchesFlipOffer(order.unitPrice, order.amount))
-                    .toList();
-            if (sales.size() > 1) {
-                pause(client, "Mehrere passende NPC-Sell-Orders. Zuordnung prüfen.");
-                return;
-            }
-            if (sales.size() == 1) {
-                var sale = sales.getFirst();
-                progress.batch(Batch.CANCEL, (int) sale.amount);
-                click(client, sale.slot, 0, Step.CANCEL_OPTIONS);
-                return;
-            }
-            if (progress.batch() == Batch.CANCEL) {
-                beginDrop(client);
-                return;
-            }
-        }
         var filled = own.stream().filter(order -> isFilledBuy(client, order))
-                .filter(order -> progress.batch() != Batch.FLIP || progress.refundQuantity() == 0
-                        || order.amount == progress.refundQuantity() && raw().equals(itemId(slotItem(client, order.slot))))
+                .filter(order -> Product.lookup(itemId(slotItem(client, order.slot))) != null)
                 .findFirst().orElse(null);
+        if (progress.batch() == Batch.FLIP || progress.batch() == Batch.CANCEL) {
+            String offerId = progress.enchantedOffer() ? ENCHANTED : raw();
+            var sales = own.stream().filter(order -> order.sellSide
+                    && offerId.equals(itemId(slotItem(client, order.slot)))).toList();
+            var sourceBuy = own.stream().filter(order -> isFilledBuy(client, order)
+                    && raw().equals(itemId(slotItem(client, order.slot)))
+                    && order.amount == progress.refundQuantity()).findFirst().orElse(null);
+            var matches = sales.stream()
+                    .filter(order -> progress.matchesFlipOffer(order.unitPrice, order.amount)).toList();
+            if (matches.isEmpty() && sourceBuy == null) {
+                matches = sales.stream()
+                        .filter(order -> progress.canMatchSmallerOffer(order.unitPrice, order.amount)).toList();
+            }
+            if (matches.size() == 1) {
+                checkMissingOfferAt = 0;
+                var sale = matches.getFirst();
+                int units = progress.enchantedOffer() ? NpcFlipProgress.NPC_PRICE : 1;
+                if (sale.remaining() == 0 && !sale.coinsClaimable) {
+                    recoverMissingOffer(client, all);
+                } else {
+                    progress.batch(Batch.CANCEL, (int) sale.amount * units);
+                    openOfferOptions(client, sale);
+                }
+                return;
+            }
+            if (matches.isEmpty() && progress.batch() == Batch.FLIP && sourceBuy != null) {
+                flipBuy(client, sourceBuy);
+                return;
+            }
+            recoverMissingOffer(client, all);
+            return;
+        }
+        var strandedStone = own.stream().filter(order -> isStrandedStone(client, order)).findFirst().orElse(null);
+        if (strandedStone != null) {
+            progress.cancelEnchantedOffer((int) strandedStone.amount, strandedStone.unitPrice);
+            openOfferOptions(client, strandedStone);
+            return;
+        }
         int count = (int) own.stream().filter(order -> !order.sellSide).count();
         var missing = missing(client, own);
         boolean full = all.size() >= Math.min(14, FlipperMod.CONFIG.maxOrders);
@@ -533,15 +544,7 @@ public final class NpcFlipper implements ClientModInitializer {
             return;
         }
         if (filled != null) {
-            progress.startFlip(itemId(slotItem(client, filled.slot)), (int) filled.amount);
-            if (click(client, filled.slot, 1, Step.FLIP_OPTIONS)) {
-                flipQuote = requestFlipQuote();
-                deadline = System.currentTimeMillis() + FLIP_QUOTE_TIMEOUT;
-            }
-            return;
-        }
-        if (progress.batch() == Batch.FLIP) {
-            pause(client, "Offener Flip nicht mehr eindeutig im Orderbuch.");
+            flipBuy(client, filled);
             return;
         }
         if (count == 0 && !enoughRoomForOrder()) {
@@ -558,6 +561,41 @@ public final class NpcFlipper implements ClientModInitializer {
         command(client, "bazaar " + active().name, Step.PRODUCT);
     }
 
+    private static boolean isStrandedStone(Minecraft client, ScreenUtil.GuiOrder order) {
+        return order.sellSide && order.remaining() > 0 && ENCHANTED.equals(itemId(slotItem(client, order.slot)));
+    }
+
+    private static void flipBuy(Minecraft client, ScreenUtil.GuiOrder buy) throws IOException {
+        progress.startFlip(itemId(slotItem(client, buy.slot)), (int) buy.amount);
+        if (click(client, buy.slot, 1, Step.FLIP_OPTIONS)) {
+            flipQuote = requestFlipQuote();
+            deadline = System.currentTimeMillis() + FLIP_QUOTE_TIMEOUT;
+        }
+    }
+
+    private static void openOfferOptions(Minecraft client, ScreenUtil.GuiOrder sale) {
+        if (sale.coinsClaimable) click(client, sale.slot, 0, Step.ORDERS);
+        else click(client, sale.slot, 0, Step.CANCEL_OPTIONS);
+    }
+
+    private static void recoverMissingOffer(Minecraft client, List<ScreenUtil.GuiOrder> orders) throws IOException {
+        if (button(client, "Next Page") >= 0) {
+            pause(client, "Weitere Bazaar-Orderseite offen. Prüfe den Flip erneut.");
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (checkMissingOfferAt == 0) checkMissingOfferAt = now + 650;
+        if (now < checkMissingOfferAt) return;
+        if (progress.refundQuantity() <= 0) {
+            completeBatch(client);
+            return;
+        }
+        System.out.println("[NPC Flipping] Recovering " + raw() + " from inventory, stash or sack"
+                + " (" + orders.size() + " orders visible)");
+        progress.recoverRefund(progress.refundQuantity());
+        beginDrop(client);
+    }
+
     private static final java.util.Map<Product, Long> priceRetry = new java.util.EnumMap<>(Product.class);
     private static void skipExpensive(Minecraft client) {
         priceRetry.put(active(), System.currentTimeMillis() + 60_000);
@@ -565,6 +603,7 @@ public final class NpcFlipper implements ClientModInitializer {
     }
     private static Product missing(Minecraft client, List<ScreenUtil.GuiOrder> orders) {
         long available = NpcFlipProgress.LIMIT - progress.sold();
+        for (Product p : Product.values()) available -= (long) p.value * progress.bufferedQuantity(p.id);
         for (var order : orders) {
             var product = Product.lookup(itemId(slotItem(client, order.slot)));
             if (product != null) available -= product.value * order.amount;
@@ -616,21 +655,57 @@ public final class NpcFlipper implements ClientModInitializer {
     private static void beginDrop(Minecraft client) throws IOException {
         close(client);
         if (progress.batch() != Batch.DROP) progress.batch(Batch.DROP, progress.refundQuantity());
-        nextDropSlot = FIRST_INVENTORY_SLOT;
         set(Step.DROP, 200, 8_000);
     }
 
-    private static int dropInventoryPass(Minecraft client, InventoryScreen inventory, int slot) {
+    private static void dropRefundStacks(Minecraft client, AutomationGate.Lease permit) {
+        var player = client.player;
+        if (!AutomationGate.owns(permit) || player == null || client.gameMode == null
+                || client.gui.screen() != null || player.containerMenu != player.inventoryMenu
+                || !player.inventoryMenu.getCarried().isEmpty()) return;
+        player.setXRot(AimSmoothing.step(player.getXRot(), 89f, 540f, 0.05, 22.0));
+        if (player.getXRot() < 87f) return;
+        var menu = player.inventoryMenu;
         int sent = 0;
-        while (slot <= LAST_INVENTORY_SLOT && sent < DROP_SLOTS_PER_TICK && AutomationGate.owns(lease)) {
-            if (raw().equals(itemId(inventory.getMenu().slots.get(slot).getItem()))) {
-                client.gameMode.handleContainerInput(inventory.getMenu().containerId,
-                        slot, 1, ContainerInput.THROW, client.player);
-                sent++;
-            }
-            slot++;
+        for (int slot = FIRST_INVENTORY_SLOT; slot <= LAST_INVENTORY_SLOT && sent < DROP_SLOTS_PER_TICK; slot++) {
+            if (!raw().equals(itemId(menu.slots.get(slot).getItem()))) continue;
+            client.gameMode.handleContainerInput(menu.containerId, slot, 1, ContainerInput.THROW, player);
+            refundObserved = true;
+            sent++;
         }
-        return slot;
+    }
+
+    private static boolean hasRefundToDrop(Minecraft client) {
+        return progress != null && client.player != null && client.player.getUUID().equals(account)
+                && (progress.batch() == Batch.DROP || progress.batch() == Batch.STASH)
+                && count(client, raw()) > 0;
+    }
+
+    /** Called by the AH worker after it has sequenced the purchase, before it opens a claim menu. */
+    static boolean clearRefundBeforeAhClaim() {
+        var client = Minecraft.getInstance();
+        if (!Boolean.TRUE.equals(ScreenUtil.sync(() -> hasRefundToDrop(client)))) return true;
+        var permit = AutomationGate.currentLease();
+        if (permit == null || OWNER.equals(permit.owner)) return false;
+        if (AhScreenUtil.currentScreen() != AhScreenUtil.AhScreen.NONE) ScreenUtil.closeAndWait(100);
+        long deadline = System.currentTimeMillis() + 5_000;
+        long emptySince = 0;
+        while (AutomationGate.owns(permit) && System.currentTimeMillis() < deadline) {
+            Boolean empty = ScreenUtil.sync(() -> {
+                if (!hasRefundToDrop(client)) return true;
+                if (!Failsafe.holding() && !LowballingMod.holdsGui() && !ScreenUtil.inCombatOrDead())
+                    dropRefundStacks(client, permit);
+                return false;
+            });
+            long now = System.currentTimeMillis();
+            if (Boolean.TRUE.equals(empty)) {
+                if (emptySince == 0) emptySince = now;
+                else if (now - emptySince >= 200) return true;
+            } else emptySince = 0;
+            ScreenUtil.sleep(50);
+        }
+        System.out.println("[NPC Flipping] AH-Claim wartet auf ausstehende Materialabwürfe");
+        return false;
     }
 
     private static void sellStack(Minecraft client) throws IOException {
@@ -724,7 +799,19 @@ public final class NpcFlipper implements ClientModInitializer {
                 return;
             }
             if (enabled && isHardStoneFillNotice(text)) orderChanged = true;
-            if (lease == null || !AutomationGate.owns(lease)) return;
+            boolean ownsFlow = lease != null && AutomationGate.owns(lease);
+            if ((progress.batch() == Batch.FLIP || progress.batch() == Batch.CANCEL) && recordCancelReceipt(text)) {
+                refundObserved = true;
+                if (ownsFlow) beginDrop(client);
+                else nextPass = 0;
+                return;
+            }
+            if (progress.batch() == Batch.FLIP && recordFlipReceipt(text)) {
+                if (ownsFlow) set(Step.ORDERS, 250, SCREEN_TIMEOUT);
+                else nextPass = 0;
+                return;
+            }
+            if (!ownsFlow) return;
             if (step == Step.BUY_ACK && buyAcknowledged(text)) {
                 ++lastOwnBuys;
                 if (progress.batch() == Batch.REFILL) finishRefill(client, lastOwnBuys);
@@ -733,14 +820,6 @@ public final class NpcFlipper implements ClientModInitializer {
             } else if (step == Step.FLIP_ACK && text.equals("[Bazaar] You are overbidding too much!")) {
                 progress.expectFlipPrice(0);
                 finish(client, "Bazaar hat den Flippreis abgelehnt. Prüfe den Markt erneut.", PASS_INTERVAL);
-            } else if (step == Step.FLIP_ACK && recordFlipReceipt(text)) {
-                set(Step.ORDERS, 450, SCREEN_TIMEOUT);
-            } else if (step == Step.CANCEL_ACK && lower.contains("cancelled")
-                    && lower.contains(active().name.toLowerCase(Locale.ROOT)) && lower.contains("sell offer")) {
-                int refunded = firstQuantity(text.substring(lower.indexOf("refunded") + 8));
-                if (refunded > 0) progress.batch(Batch.CANCEL, refunded);
-                // The refund message arrives before Bazaar opens its refreshed order list.
-                set(Step.ORDERS, 450, SCREEN_TIMEOUT);
             } else if (step == Step.STASH_ACK && lower.contains("successfully transferred") && lower.contains("stash")) {
                 stashTransferred(client);
             } else if (step == Step.STASH && lower.contains("stash")
@@ -759,8 +838,30 @@ public final class NpcFlipper implements ClientModInitializer {
                 || !active().name.equalsIgnoreCase(plain(event.item))
                 || event.qty <= 0 || event.qty > progress.refundQuantity()) return false;
         // A previously claimed part is excluded from the sell offer created by the server.
-        if (event.qty < progress.refundQuantity()) progress.batch(Batch.FLIP, (int) event.qty);
+        progress.confirmFlipQuantity((int) event.qty);
         return true;
+    }
+
+    private static final java.util.regex.Pattern CANCEL_RECEIPT = java.util.regex.Pattern.compile(
+            "^\\[Bazaar] Cancelled! Refunded ([0-9,]+)x (.+?) from cancelling Sell Offer!$", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static boolean recordCancelReceipt(String text) throws IOException {
+        var match = CANCEL_RECEIPT.matcher(text);
+        if (!match.matches()) return false;
+        String expected = progress.enchantedOffer() ? "Enchanted Hard Stone" : active().name;
+        if (!expected.equalsIgnoreCase(plain(match.group(2)))) return false;
+        int units = progress.enchantedOffer() ? NpcFlipProgress.NPC_PRICE : 1;
+        long refunded = Long.parseLong(match.group(1).replace(",", "")) * units;
+        if (refunded <= 0 || refunded > progress.refundQuantity()) return false;
+        if (progress.enchantedOffer()) progress.recoverRefund((int) refunded);
+        else progress.batch(Batch.DROP, (int) refunded);
+        return true;
+    }
+
+    private static boolean materialInStash(Minecraft client, int insert) {
+        if (findMenuItem(client, raw()) >= 0 || active() == Product.STONE && findMenuItem(client, ENCHANTED) >= 0)
+            return true;
+        return lore(slotItem(client, insert)).stream().anyMatch(line -> plain(line).endsWith(active().name));
     }
 
     private static boolean buyAcknowledged(String text) {
@@ -770,11 +871,6 @@ public final class NpcFlipper implements ClientModInitializer {
                 && Math.abs(event.price - ORDER_SIZE * buyPrice) < 0.51;
     }
 
-    private static int firstQuantity(String text) {
-        var m = java.util.regex.Pattern.compile("(\\d[\\d,]*)x", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(text);
-        return m.find() ? Integer.parseInt(m.group(1).replace(",", "")) : 0;
-    }
-
     private static void openStash(Minecraft client) {
         stashInsertTried = false;
         command(client, "viewstash material", Step.STASH);
@@ -782,14 +878,16 @@ public final class NpcFlipper implements ClientModInitializer {
     }
 
     private static void stashTransferred(Minecraft client) throws IOException {
-        progress.batch(Batch.SELL, progress.refundQuantity());
+        progress.stashFinished(!progress.recovering() || refundObserved);
+        refundObserved = false;
         if (title(client).equals("view stash")) ownedScreen = client.gui.screen();
-        openForSaleOrClaim(client);
+        if (progress.batch() == Batch.SELL) openForSaleOrClaim(client);
+        else command(client, "managebazaarorders", Step.ORDERS);
     }
 
     private static void openForSaleOrClaim(Minecraft client) throws IOException {
         int items = saleInventory(client);
-        if (!progress.claimed() && progress.claimArrived(items)) progress.noteClaim();
+        if (!progress.claimed() && (progress.claimArrived(items) || items > 0 && progress.recovering())) progress.noteClaim();
         if (!progress.claimed()) openMenu(client, Step.SACKS_MENU);
         else if (items > 0) openMenu(client, Step.TRADES_MENU);
         else if (active() != Product.STONE && progress.refundQuantity() > 0) { progress.nextClaim(); openMenu(client, Step.SACKS_MENU); }
@@ -850,6 +948,7 @@ public final class NpcFlipper implements ClientModInitializer {
 
     private static void set(Step next, long delay, long timeout) {
         step = next;
+        if (next == Step.ORDERS) checkMissingOfferAt = 0;
         long now = System.currentTimeMillis();
         nextAction = now + delay;
         deadline = now + timeout;
@@ -882,11 +981,12 @@ public final class NpcFlipper implements ClientModInitializer {
     }
 
     private static void pause(Minecraft client, String reason) {
-        boolean wasEnabled = enabled;
-        enabled = false;
-        finish(client, reason, 3_000);
-        if (wasEnabled && client.player != null)
+        finish(client, reason, PASS_INTERVAL);
+        long now = System.currentTimeMillis();
+        if (enabled && client.player != null && now >= nextMessageAt) {
+            nextMessageAt = now + 60_000;
             client.player.sendSystemMessage(Component.literal("[NPC Flipping] " + reason));
+        }
     }
 
     private static boolean recognized(String title) {
@@ -914,7 +1014,7 @@ public final class NpcFlipper implements ClientModInitializer {
             if (id.equals(itemId(item))) count += item.getCount();
         }
         ItemStack offhand = client.player.getOffhandItem();
-        if (RAW.equals(id) && RAW.equals(itemId(offhand))) count += offhand.getCount();
+        if (id.equals(raw()) && id.equals(itemId(offhand))) count += offhand.getCount();
         return count;
     }
 

@@ -47,6 +47,7 @@ public class Trader {
     private volatile State state = State.IDLE;
     private volatile boolean running;
     private volatile boolean paused;
+    private final java.util.concurrent.atomic.AtomicBoolean resumeAfterAh = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean ahPriorityActive;
     private volatile long ahPriorityUntil;
     private volatile long guiHoldUntil;
@@ -367,13 +368,10 @@ public class Trader {
     }
 
     public void releaseAhPriority() {
-        if (!isAhPriority()) {
-            ahPriorityActive = false;
-            ahPriorityUntil = 0;
-            return;
-        }
-        ahPriorityActive = false;
+        if (!ahPriorityActive) return;
         ahPriorityUntil = 0;
+        ahPriorityActive = false;
+        resumeAfterAh.set(true);
         log("AH-Priority beendet - Bazaar darf fortsetzen");
     }
 
@@ -712,7 +710,7 @@ public class Trader {
                         || !ledger.inState(Trade.State.FILLED).isEmpty()
                         || !ledger.inState(Trade.State.SOLD).isEmpty()
                         || !ledger.inState(Trade.State.CLAIMED).isEmpty();
-                if (now - lastCycleAt >= cfg.cycleIntervalSeconds * 1000L || urgent) {
+                if (resumeAfterAh.getAndSet(false) || now - lastCycleAt >= cfg.cycleIntervalSeconds * 1000L || urgent) {
                     lastCycleAt = now;
                     runTradingCycle(data);
                 }

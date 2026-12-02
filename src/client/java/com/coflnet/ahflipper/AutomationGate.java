@@ -78,7 +78,7 @@ final class AutomationGate {
         }
     }
 
-    private static Lease currentLease() {
+    static Lease currentLease() {
         Lease lease = CURRENT.get();
         if (lease == null) {
             return null;

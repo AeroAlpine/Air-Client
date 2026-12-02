@@ -560,6 +560,7 @@ public class AhFlipperMod {
             if (AhScreenUtil.currentScreen() != AhScreenUtil.AhScreen.NONE || AhScreenUtil.isContainerOpen()) {
                 ScreenUtil.closeAndWait(400);
             }
+            if (!NpcFlipper.clearRefundBeforeAhClaim()) return;
             sendCommand("/ah");
             if (!waitForTitle(4000, "auction")) {
                 message("\u00a7eView Bids: AH did not open - skipped.");
@@ -777,7 +778,7 @@ public class AhFlipperMod {
             watchdogSince = now;
             return;
         }
-        if (isBusy() || isBidPriorityActive()) {
+        if (isBusy() || isBidPriorityActive() || NpcFlipper.ownsGui()) {
             watchdogSince = now;
             return;
         }
@@ -1290,7 +1291,7 @@ public class AhFlipperMod {
             }
             ensureAhPriority();
             try {
-                int claimed = claimEndedAuctionsBlocking(false);
+                int claimed = claimEndedAuctionsBlocking(false, 1);
                 if (claimed > 0) {
                     message("§aClaimed " + claimed + " sold auction(s).");
                 }
@@ -1316,14 +1317,13 @@ public class AhFlipperMod {
      *
      * @return how many were collected
      */
-    private static int claimEndedAuctionsBlocking(boolean includeExpired) {
+    private static int claimEndedAuctionsBlocking(boolean includeExpired, int maxClaims) {
         int claimed = 0;
         try {
-            for (int attempt = 0; attempt < 10; attempt++) {
+            for (int attempt = 0; attempt < 10 && claimed < maxClaims; attempt++) {
                 if (AhScreenUtil.currentScreen() == AhScreenUtil.AhScreen.BIN_VIEW) {
                     if (clickCollectSlot()) {
                         claimed++;
-                        ScreenUtil.sleep(250);
                         continue;
                     }
                     ScreenUtil.closeAndWait(200);
@@ -1341,14 +1341,12 @@ public class AhFlipperMod {
                             + slot + ").");
                     break;
                 }
-                ScreenUtil.sleep(350);
                 if (!clickCollectSlot()) {
                     System.out.println("[AH-Flipper] Sold-Claim: Collect-Slot nicht gefunden.");
                     break;
                 }
                 claimed++;
                 System.out.println("[AH-Flipper] Beendete Auktion eingesammelt (Slot " + slot + ").");
-                ScreenUtil.sleep(900);
             }
         } catch (Exception e) {
             System.out.println("[AH-Flipper] Sold-Claim Fehler: " + e);
@@ -1460,27 +1458,26 @@ public class AhFlipperMod {
         return -1;
     }
 
+    private static Integer soldCollectSlot() {
+        Integer slot = AhScreenUtil.findSlotWithLore("click to collect");
+        if (slot != null && slot >= 0) return slot;
+        slot = AhScreenUtil.findSlotWithLore("click to pick up item");
+        if (slot != null && slot >= 0) return slot;
+        Integer ended = AhScreenUtil.findSlotWithLore("status: sold");
+        if (ended == null || ended < 0) ended = AhScreenUtil.findSlotWithLore("status: expired");
+        return ended == null || ended < 0 ? null : AhScreenUtil.findSlotByName("Collect Auction");
+    }
+
     /** In the view of an own ended auction: collects the coins or takes the item back. */
     private static boolean clickCollectSlot() {
-        if (AhScreenUtil.currentScreen() != AhScreenUtil.AhScreen.BIN_VIEW) {
-            return false;
+        long end = System.currentTimeMillis() + 1_000;
+        Integer slot = null;
+        while (System.currentTimeMillis() < end && AhScreenUtil.currentScreen() == AhScreenUtil.AhScreen.BIN_VIEW) {
+            slot = soldCollectSlot();
+            if (slot != null && slot >= 0) break;
+            ScreenUtil.sleep(50);
         }
-        Integer slot = AhScreenUtil.findSlotWithLore("click to collect");
-        if (slot == null || slot < 0) {
-            slot = AhScreenUtil.findSlotWithLore("click to pick up item");
-        }
-        if (slot == null || slot < 0) {
-            Integer ended = AhScreenUtil.findSlotWithLore("status: sold");
-            if (ended == null || ended < 0) {
-                ended = AhScreenUtil.findSlotWithLore("status: expired");
-            }
-            if (ended != null && ended >= 0) {
-                slot = AhScreenUtil.findSlotByName("Collect Auction");
-            }
-        }
-        if (slot == null || slot < 0) {
-            return false;
-        }
+        if (slot == null || slot < 0) return false;
         ProfitTracker.startPurseWatch(ProfitTracker.AH);
         ScreenUtil.clickSlot(slot, 0);
         System.out.println("[AH-Flipper] Sold-Claim: Collect geklickt (Slot " + slot + ").");
@@ -1509,7 +1506,7 @@ public class AhFlipperMod {
             System.out.println("[AH-Flipper] Claim: Item bereits im Inventar: " + name);
             return ClaimResult.CLAIMED;
         }
-        if (ScreenUtil.freeInventorySlots() <= 0) {
+        if (!NpcFlipper.clearRefundBeforeAhClaim() || ScreenUtil.freeInventorySlots() <= 0) {
             System.out.println("[AH-Flipper] Claim: Inventar voll - warte: " + name);
             return ClaimResult.NO_SPACE;
         }
@@ -1634,6 +1631,7 @@ public class AhFlipperMod {
                 return true;
             }
         }
+        if (!NpcFlipper.clearRefundBeforeAhClaim()) return false;
         for (int attempt = 1; attempt <= 2; attempt++) {
             if (claimBlockingOnce(wantedTag, wantedName)) {
                 return true;
@@ -2054,28 +2052,11 @@ public class AhFlipperMod {
         }
     }
 
-    /** A listing that can start right now (not one waiting for a retry or free AH slots). */
-    private static boolean hasDueListing() {
-        long now = System.currentTimeMillis();
-        if (now < ahFullUntil || now < listingBlockedUntil) {
-            return false;
-        }
-        synchronized (LISTING_QUEUE) {
-            for (ListingTask task : LISTING_QUEUE) {
-                if (task.notBefore() <= now) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     static void releaseAhPriorityIfIdle() {
         boolean idle;
         synchronized (AUTO_QUEUE) {
             idle = AUTO_QUEUE.isEmpty();
         }
-        idle = idle && !hasDueListing();
         if (!idle || isBusy() || isBidPriorityActive()
                 || AhBidMacro.hasPendingWork()) {
             return;
@@ -2698,6 +2679,7 @@ public class AhFlipperMod {
                             best.premium());
                 } finally {
                     AutomationGate.release(lease);
+                    releaseAhPriorityIfIdle();
                 }
             }
         } finally {
@@ -2749,7 +2731,7 @@ public class AhFlipperMod {
             if (result == ListResult.AH_FULL) {
                 // Ended auctions block AH slots until they are collected. Expired
                 // items come back to the inventory, so they need room there.
-                freedSlots = claimEndedAuctionsBlocking(ScreenUtil.freeInventorySlots() >= 2) > 0;
+                freedSlots = claimEndedAuctionsBlocking(ScreenUtil.freeInventorySlots() >= 2, 10) > 0;
                 if (freedSlots) {
                     ahFullUntil = 0;
                     message("§aAuction House had no free slot - collected ended auctions.");
