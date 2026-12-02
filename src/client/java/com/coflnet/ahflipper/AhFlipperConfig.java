@@ -94,8 +94,8 @@ public class AhFlipperConfig {
     /** PREMIUM-LOSS-FLIP: extra loss-tolerant buy for non-premium accounts. */
     public boolean premiumLossFlip = true;
     public boolean premiumLossFlipNonPremiumOnly = true;
-    public int premiumLossFlipAfterMin = 5;
-    public int premiumLossFlipAfterMax = 15;
+    public int premiumLossFlipAfterMin = 4;
+    public int premiumLossFlipAfterMax = 9;
     public int premiumLossFlipDelayMinSeconds = 5;
     public int premiumLossFlipDelayMaxSeconds = 15;
     public double premiumLossFlipMaxLossPercent = 10.0;
@@ -208,7 +208,7 @@ public class AhFlipperConfig {
     public Map<String, String> blacklistTags = new ConcurrentHashMap<>();
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final int CURRENT_CONFIG_VERSION = 3;
+    private static final int CURRENT_CONFIG_VERSION = 4;
     private static final long TEMP_BLOCK_MS = 5 * 60_000L;
     private static final Map<String, Long> TEMP_BLOCKED = new ConcurrentHashMap<>();
 
@@ -396,6 +396,12 @@ public class AhFlipperConfig {
                         loaded.fireSaleMinSales = Math.max(5, loaded.fireSaleMinSales);
                         loaded.fireSaleMinConfidence = Math.max(0.45,
                                 loaded.fireSaleMinConfidence);
+                    }
+                    if (loaded.configVersion < 4 && loaded.premiumLossFlipAfterMin == 5
+                            && loaded.premiumLossFlipAfterMax == 15) {
+                        // PREMIUM-LOSS-FLIP: new default, every 4-9 normal flips (was 5-15).
+                        loaded.premiumLossFlipAfterMin = 4;
+                        loaded.premiumLossFlipAfterMax = 9;
                     }
                     if (loaded.fireSaleMinAgeDays < 30) {
                         loaded.fireSaleMinAgeDays = 120;

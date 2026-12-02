@@ -203,7 +203,7 @@ final class SkyblockModules {
     static final List<Module> MODULES = List.of(
             experimentTable(), visuals(), itemValue(), panelStyle(),
             combat(),
-            auctionFlipper(), autoBid(), npcFlipper(), bazaarFlipper(), lowballing(), investments(), bazaarFlips(), fireSale(),
+            auctionFlipper(), autoBid(), bazaarFlipper(), lowballing(), investments(), bazaarFlips(), fireSale(),
             commissionBot(), commissions(), oreHelper(), dwarvenAlerts(), dwarvenOverview(),
             pathfinder(), failsafe(), slayer(), interactionLogger());
 
@@ -496,16 +496,11 @@ final class SkyblockModules {
         });
     }
 
-    private static Module npcFlipper() {
-        return new Module("npc_flipper", "NPC Flipping",
-                "Fills Hard Stone buy orders and sells the compacted material to the NPC.",
-                Section.TRADING, com.coflnet.ahflipper.NpcFlipper::icon,
-                com.coflnet.ahflipper.NpcFlipper::isEnabled, com.coflnet.ahflipper.NpcFlipper::toggle,
-                SkyblockModules::npcFlipperSettings);
-    }
-
     private static void npcFlipperSettings(Builder builder) {
-        builder.info("Status", "Current action.", com.coflnet.ahflipper.NpcFlipper::status, () -> 0xFFD0D0D0)
+        builder.group("NPC Flipping")
+                .toggle("NPC Flipping", "Reserve four orders for Hard Stone, Amethyst, Peridot and Sapphire.",
+                        com.coflnet.ahflipper.NpcFlipper::isEnabled, com.coflnet.ahflipper.NpcFlipper::toggle)
+                .info("Status", "Current action.", com.coflnet.ahflipper.NpcFlipper::status, () -> 0xFFD0D0D0)
                 .info("NPC sales today", "Confirmed NPC sales. Resets at 02:00 Europe/Berlin.",
                         com.coflnet.ahflipper.NpcFlipper::dailyUsage, () -> 0xFFD0D0D0);
     }
@@ -520,6 +515,7 @@ final class SkyblockModules {
                 "Places buy orders and sells with sell offers, always 0.1 better than the best price.",
                 Section.TRADING, () -> new ItemStack(Items.EMERALD),
                 FlipperMod::isRunning, FlipperMod::toggle, b -> {
+            npcFlipperSettings(b);
             b.group("Item mode")
                     .toggle("Item mode", "Flips only the items below instead of the analyzer's picks. "
                                     + "Empty list: the analyzer picks.",

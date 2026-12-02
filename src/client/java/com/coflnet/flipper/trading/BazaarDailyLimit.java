@@ -10,22 +10,18 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 
-/**
- * Hypixel's two daily Bazaar limits, counted from Hypixel's own chat lines:
- * <ul>
- *   <li>coins put into new buy orders ("Buy Order Setup!")</li>
- *   <li>value of new sell offers ("Sell Offer Setup!", "Order Flipped!")</li>
- * </ul>
- * Hypixel counts every created order, so a cancelled and re-listed offer counts again;
- * subtracting cancels made the tracker show 0.76B when Hypixel already said "limit reached".
- * Hypixel's own "You reached the daily limit ..." line marks a limit as reached.
- * The day rolls over at 00:00 UTC (01:00 Europe/Berlin in winter).
- */
+/** Local estimate from confirmed order creations. Cancellations do not refund daily volume. */
 public final class BazaarDailyLimit {
-    public static final long LIMIT_COINS = 10_000_000_000L;
-    /** Stop a little early: an order that crosses the limit is refused anyway. */
-    private static final long SAFETY_COINS = 100_000_000L;
+    public static final long LIMIT_COINS = 15_000_000_000L;
+    private static boolean incomplete;
+    private static double buyFraction, sellFraction;
+    public static synchronized long remaining() {
+        ensureLoaded();
+        rollIfNeeded();
+        return buyReached || sellReached ? 0 : Math.max(0, LIMIT_COINS - buyCoins - sellCoins);
+    }
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static java.util.UUID account;
     private static boolean loaded;
     private static String tradeDay;
     private static long buyCoins;
@@ -39,7 +35,7 @@ public final class BazaarDailyLimit {
 
     private static Path file() {
         return FabricLoader.getInstance().getConfigDir()
-                .resolve("CoflSky").resolve("bazaar-daily-limit.json");
+                .resolve("CoflSky").resolve("bazaar-limit").resolve(account + ".json");
     }
 
     private static String currentTradeDay() {
@@ -47,12 +43,21 @@ public final class BazaarDailyLimit {
     }
 
     private static void ensureLoaded() {
-        if (loaded) {
-            return;
-        }
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null || loaded && player.getUUID().equals(account)) return;
+        account = player.getUUID();
         loaded = true;
+        tradeDay = null;
         try {
             Path path = file();
+            Path legacy = path.getParent().getParent().resolve("bazaar-daily-limit.json");
+            if (!Files.exists(path) && Files.isRegularFile(legacy)) {
+                Files.createDirectories(path.getParent());
+                Path owner = path.getParent().resolve("legacy-owner");
+                try { Files.writeString(owner, account.toString(), java.nio.file.StandardOpenOption.CREATE_NEW); }
+                catch (java.nio.file.FileAlreadyExistsException assigned) { /* Already assigned. */ }
+                if (account.toString().equals(Files.readString(owner))) Files.copy(legacy, path);
+            }
             if (Files.exists(path)) {
                 Data data = GSON.fromJson(Files.readString(path), Data.class);
                 if (data != null) {
@@ -62,6 +67,9 @@ public final class BazaarDailyLimit {
                     buyReached = data.buyReached;
                     sellReached = data.sellReached;
                     resetAt = data.resetAt;
+                    buyFraction = data.buyFraction;
+                    sellFraction = data.sellFraction;
+                    incomplete = data.version < 2 || data.incomplete;
                 }
             }
         } catch (Exception e) {
@@ -74,6 +82,8 @@ public final class BazaarDailyLimit {
         String today = currentTradeDay();
         if (!today.equals(tradeDay)) {
             tradeDay = today;
+            incomplete = false;
+            buyFraction = sellFraction = 0;
             buyCoins = 0L;
             sellCoins = 0L;
             buyReached = false;
@@ -91,8 +101,13 @@ public final class BazaarDailyLimit {
         ensureLoaded();
         rollIfNeeded();
         switch (event.type) {
-            case BUY_SETUP -> buyCoins += Math.max(0L, Math.round(event.price));
-            case SELL_SETUP, FLIPPED -> sellCoins += Math.max(0L, Math.round(event.price));
+            case BUY_SETUP -> addAmount(event, true);
+            case SELL_SETUP -> addAmount(event, false);
+            case OTHER -> {
+                if (event.raw.startsWith("[Bazaar] Bought ")) addAmount(event, true);
+                else if (event.raw.startsWith("[Bazaar] Sold ")) addAmount(event, false);
+                else return;
+            }
             case DAILY_BUY_LIMIT -> {
                 buyReached = true;
                 System.out.println("[BazaarLimit] Hypixel: buy order limit reached (tracked "
@@ -110,6 +125,14 @@ public final class BazaarDailyLimit {
         save();
     }
 
+    private static void addAmount(BazaarChatEvent event, boolean buy) {
+        if (event.qty <= 0 || !Double.isFinite(event.price) || event.price <= 0) { incomplete = true; return; }
+        double value = Math.min(Integer.MAX_VALUE, event.price) + (buy ? buyFraction : sellFraction);
+        long rounded = Math.round(value);
+        if (buy) { buyCoins += rounded; buyFraction = value - rounded; }
+        else { sellCoins += rounded; sellFraction = value - rounded; }
+    }
+
     public static synchronized long buyCoins() {
         ensureLoaded();
         rollIfNeeded();
@@ -125,13 +148,13 @@ public final class BazaarDailyLimit {
     public static synchronized boolean buyLimitReached() {
         ensureLoaded();
         rollIfNeeded();
-        return buyReached || buyCoins >= LIMIT_COINS - SAFETY_COINS;
+        return remaining() == 0;
     }
 
     public static synchronized boolean sellLimitReached() {
         ensureLoaded();
         rollIfNeeded();
-        return sellReached || sellCoins >= LIMIT_COINS - SAFETY_COINS;
+        return remaining() == 0;
     }
 
     /** No new buy orders: either they are refused, or what they buy could not be listed today. */
@@ -151,19 +174,23 @@ public final class BazaarDailyLimit {
         return resetAt;
     }
 
-    /** Short status for chat and panels, e.g. "Buy 2.1B/10B · Sell 3.4B/10B". */
-    public static String summary() {
-        return "Buy " + ScreenUtil.formatCoins(buyCoins()) + (buyLimitReached() ? " (max)" : "")
-                + "/" + ScreenUtil.formatCoins(LIMIT_COINS)
-                + " · Sell " + ScreenUtil.formatCoins(sold()) + (sellLimitReached() ? " (max)" : "")
-                + "/" + ScreenUtil.formatCoins(LIMIT_COINS);
+    public static synchronized String summary() {
+        long left = remaining();
+        return (incomplete ? "≈ " : "") + ScreenUtil.formatCoins(buyCoins + sellCoins) + "/15B"
+                + " · Buy " + ScreenUtil.formatCoins(buyCoins) + " · Sell " + ScreenUtil.formatCoins(sellCoins)
+                + (left == 0 ? " · Limit" : "");
     }
 
     private static void save() {
+        if (account == null) return;
         try {
             Path path = file();
             Files.createDirectories(path.getParent());
             Data data = new Data();
+            data.buyFraction = buyFraction;
+            data.sellFraction = sellFraction;
+            data.version = 2;
+            data.incomplete = incomplete;
             data.day = tradeDay;
             data.buy = buyCoins;
             data.sold = sellCoins;
@@ -186,6 +213,9 @@ public final class BazaarDailyLimit {
     }
 
     private static final class Data {
+        double buyFraction, sellFraction;
+        int version;
+        boolean incomplete;
         String day;
         long buy;
         long sold;

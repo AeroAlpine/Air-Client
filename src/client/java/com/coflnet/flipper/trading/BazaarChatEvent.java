@@ -48,6 +48,12 @@ public class BazaarChatEvent {
                 event.type = Type.COOLDOWN;
                 return event;
             }
+            if (stripped.startsWith("[Bazaar] Bought ") || stripped.startsWith("[Bazaar] Sold ")) {
+                event.type = Type.OTHER;
+                event.side = stripped.startsWith("[Bazaar] Bought ") ? Side.BUY : Side.SELL;
+                parseSetup(event, stripped);
+                return event;
+            }
             if (stripped.contains("Buy Order Setup!")) {
                 event.type = Type.BUY_SETUP;
                 parseSetup(event, stripped);
@@ -61,6 +67,10 @@ public class BazaarChatEvent {
             if (stripped.contains("Order Flipped!")) {
                 event.type = Type.FLIPPED;
                 parseSetup(event, stripped);
+                if (event.qty == 0) {
+                    var flip = java.util.regex.Pattern.compile("Order Flipped! ([0-9,]+)x (.+?) for ").matcher(stripped);
+                    if (flip.find()) { event.qty = parseLong(flip.group(1)); event.item = flip.group(2).trim(); }
+                }
                 return event;
             }
             if (stripped.contains("was filled!")) {
@@ -127,6 +137,10 @@ public class BazaarChatEvent {
 
     private static BazaarChatEvent parseWithoutPrefix(BazaarChatEvent event, String stripped) {
         String lower = stripped.toLowerCase();
+        if (lower.startsWith("you reached the daily limit") && lower.contains("bazaar")) {
+            event.type = lower.contains("create orders") ? Type.DAILY_BUY_LIMIT : Type.DAILY_SELL_LIMIT;
+            return event;
+        }
         // "One or more items didn't fit in your inventory and were added to your item stash!"
         if ((lower.contains("inventory") && (lower.contains("full") || lower.contains("space")
                 || lower.contains("didn't fit"))) || lower.contains("added to your item stash")) {

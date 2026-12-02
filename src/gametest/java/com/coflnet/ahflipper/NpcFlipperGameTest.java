@@ -1,7 +1,9 @@
 package com.coflnet.ahflipper;
 
 import com.coflnet.flipper.FlipperConfig;
+import com.coflnet.flipper.data.MarketData;
 import com.coflnet.flipper.trading.ScreenUtil;
+import com.coflnet.flipper.trading.SignInput;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -28,6 +30,7 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 public final class NpcFlipperGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
@@ -36,6 +39,7 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
             context.waitTicks(2);
             context.runOnClient(mc -> {
                 checkDailyLedger();
+                checkBazaarAccounting();
                 checkPriority();
                 var menu = new SimpleContainer(27);
                 String player = mc.player.getGameProfile().name();
@@ -79,12 +83,20 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
             });
             checkDropAndStash(context);
             context.runOnClient(NpcFlipperGameTest::checkStashToReplacement);
+            context.runOnClient(NpcFlipperGameTest::checkGemSack);
+            checkDirectSearch(context);
+            checkClaimShortcut(context);
+            checkFlipRetry(context);
             checkHotkey(context);
+            context.runOnClient(NpcFlipperGameTest::checkFlipPrice);
         }
         System.out.println("PASS NPC Flipping module, fixed order price, recorded fill, Bazaar exclusion, cap and AH priority");
         System.out.println("PASS NPC order wait uses chat or shared scan before idle fallback");
         System.out.println("PASS NPC handles a manually filled order and opens the stash after a returned stack");
         System.out.println("PASS NPC stash acknowledgement, single sack visit, replacement handoff and hotkey");
+        System.out.println("PASS gemstone product navigation, claimed-stack right click and flip retry");
+        System.out.println("PASS Four NPC slots, embedded setting, three gemstone sack sales, combined daily budget");
+        System.out.println("PASS NPC uses the best sell offer and persists the matching cancellation price");
     }
 
     private static ItemStack hardStoneOrder(String player, String filled) {
@@ -119,14 +131,17 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
             boolean previousEnabled = NpcFlipper.isEnabled();
             if (!previousEnabled) NpcFlipper.toggle();
             try {
+                if (NpcFlipper.regularSlots(14) != 10 || !NpcFlipper.isReservedItem("Rough Peridot Gemstone"))
+                    throw new AssertionError("Four NPC slots or gem ownership missing");
                 waiting.setBoolean(null, true);
                 changed.setBoolean(null, false);
                 fallback.setLong(null, now);
                 count.setInt(null, 1);
                 menu.setItem(10, hardStoneOrder(player, "Filled: 70k/71.7k 97%!"));
                 ScreenUtil.scanOrders();
-                if (changed.getBoolean(null) || fallback.getLong(null) <= now || mc.gui.screen() != screen)
-                    throw new AssertionError("Partial shared order should extend the idle wait without using the GUI");
+                if (!changed.getBoolean(null) || fallback.getLong(null) <= now || mc.gui.screen() != screen)
+                    throw new AssertionError("Only one of four products present: shared scan must request refill without using the GUI");
+                changed.setBoolean(null, false);
                 var manual = hardStoneOrder(player, "Filled: 160/160 (100%)");
                 manual.set(DataComponents.LORE, new ItemLore(List.of(Component.literal("Order amount: 160x"),
                         Component.literal("Filled: 160/160 (100%)"), Component.literal("Price per unit: 0.2 coins"),
@@ -163,6 +178,10 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
         try {
             context.runOnClient(mc -> {
                 try {
+                    var trader = com.coflnet.flipper.trading.Trader.get();
+                    var state = trader.getClass().getDeclaredField("state");
+                    state.setAccessible(true);
+                    state.set(trader, com.coflnet.flipper.trading.Trader.State.RUNNING);
                     NpcFlipper.toggle();
                     var lease = AutomationGate.tryAcquire(NpcFlipper.OWNER, false);
                     if (lease == null) throw new AssertionError("Could not start drop fixture");
@@ -196,7 +215,15 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
             });
             context.waitFor(mc -> opened.get(), 100);
         } finally {
-            context.runOnClient(mc -> { if (NpcFlipper.isEnabled()) NpcFlipper.toggle(); });
+            context.runOnClient(mc -> {
+                if (NpcFlipper.isEnabled()) NpcFlipper.toggle();
+                try {
+                    var trader = com.coflnet.flipper.trading.Trader.get();
+                    var state = trader.getClass().getDeclaredField("state");
+                    state.setAccessible(true);
+                    state.set(trader, com.coflnet.flipper.trading.Trader.State.IDLE);
+                } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+            });
         }
     }
 
@@ -244,13 +271,70 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
                         || !AutomationGate.owns(ownedLease))
                     throw new AssertionError("Another filled order took priority over the single replacement");
 
+                if (!progress.productId().equals("ROUGH_AMETHYST_GEM")) throw new AssertionError("Duplicate Hard Stone replacement");
                 setNpcStep(step, "BUY_ACK");
-                onChat.invoke(null, mc, "[Bazaar] Buy Order Setup! 71,680x Hard Stone for 7,168 coins.");
+                onChat.invoke(null, mc, "[Bazaar] Buy Order Setup! 71,680x Rough Amethyst Gemstone for 7,168 coins.");
+                progress.select("HARD_STONE");
                 if (progress.batch() != NpcFlipProgress.Batch.NONE || NpcFlipper.ownsGui()
                         || !npcField("waitingForOrders").getBoolean(null) || !npcField("orderChanged").getBoolean(null))
                     throw new AssertionError("Confirmed replacement did not release Bazaar while preserving the other fill");
             } finally {
                 inventory.setItem(8, previous);
+                var finish = NpcFlipper.class.getDeclaredMethod("finish", Minecraft.class, String.class, long.class);
+                finish.setAccessible(true);
+                finish.invoke(null, mc, "Test", 0L);
+            }
+        } catch (ReflectiveOperationException | java.io.IOException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private static void checkFlipPrice(Minecraft mc) {
+        long now = System.currentTimeMillis();
+        var market = new MarketData();
+        market.lastUpdated = now;
+        var hardStone = new MarketData.Product();
+        hardStone.bestAsk = 0.7;
+        hardStone.bestBid = 0.1;
+        market.products.put("HARD_STONE", hardStone);
+        double quote = NpcFlipper.bestSellOffer(market, now);
+        if (quote != 0.7 || NpcFlipper.bestSellOffer(market, now + 60_000) != 0)
+            throw new AssertionError("Flip price did not use a fresh best sell offer");
+
+        var ledgerId = UUID.randomUUID();
+        try {
+            var ledger = NpcFlipProgress.load(ledgerId);
+            ledger.batch(NpcFlipProgress.Batch.FLIP, 160);
+            if (!NpcFlipProgress.load(ledgerId).matchesFlipOffer(1, 160))
+                throw new AssertionError("Legacy pending 1-coin listing became unrecognizable");
+
+            var progress = (NpcFlipProgress) npcField("progress").get(null);
+            var step = npcField("step");
+            var ownedLease = AutomationGate.tryAcquire(NpcFlipper.OWNER, false);
+            if (ownedLease == null) throw new AssertionError("Could not acquire price fixture lease");
+            npcField("lease").set(null, ownedLease);
+            try {
+                progress.startFlip(160);
+                if (progress.matchesFlipOffer(1, 160))
+                    throw new AssertionError("An unsubmitted flip matched an existing 1-coin listing");
+
+                var menu = new SimpleContainer(27);
+                menu.setItem(14, item("Flip Order"));
+                var inventory = mc.player.getInventory();
+                mc.gui.setScreen(new ContainerScreen(new ChestMenu(MenuType.GENERIC_9x3, 5, inventory, menu, 3),
+                        inventory, Component.literal("Order Options")));
+                setNpcStep(step, "FLIP_OPTIONS");
+                npcField("flipQuote").set(null, CompletableFuture.completedFuture(quote));
+                var advance = NpcFlipper.class.getDeclaredMethod("advance", Minecraft.class, long.class);
+                advance.setAccessible(true);
+                advance.invoke(null, mc, now);
+                var persisted = NpcFlipProgress.load(mc.player.getUUID());
+                if (!step.get(null).toString().equals("FLIP_ACK") || !"0.7".equals(SignInput.pendingText)
+                        || !persisted.matchesFlipOffer(0.7, 160) || persisted.matchesFlipOffer(1, 160)
+                        || persisted.matchesFlipOffer(0.7, 161))
+                    throw new AssertionError("Sign and recovery did not use the same exact price and amount");
+            } finally {
+                progress.batch(NpcFlipProgress.Batch.NONE, 0);
                 var finish = NpcFlipper.class.getDeclaredMethod("finish", Minecraft.class, String.class, long.class);
                 finish.setAccessible(true);
                 finish.invoke(null, mc, "Test", 0L);
@@ -268,6 +352,211 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
             }
         }
         throw new AssertionError("NPC step unavailable: " + name);
+    }
+
+    private static void checkDirectSearch(ClientGameTestContext context) {
+        var received = new java.util.concurrent.atomic.AtomicBoolean();
+        net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents.COMMAND.register(command -> {
+            if (command.equals("bazaar Stonk of Stonks")) received.set(true);
+        });
+        context.runOnClient(mc -> mc.gui.setScreen(null));
+        var result = CompletableFuture.supplyAsync(() -> {
+            try {
+                var trader = com.coflnet.flipper.trading.Trader.get();
+                var search = trader.getClass().getDeclaredMethod("searchProductOnce", String.class, String.class);
+                search.setAccessible(true);
+                return (Boolean) search.invoke(trader, "Stonk of Stonks", null);
+            } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+        });
+        context.waitFor(mc -> received.get(), 150);
+        context.runOnClient(mc -> {
+            var menu = new SimpleContainer(27);
+            menu.setItem(13, item("Stonk of Stonks"));
+            menu.setItem(10, item("Create Buy Order"));
+            mc.gui.setScreen(new ContainerScreen(new ChestMenu(MenuType.GENERIC_9x3, 5, mc.player.getInventory(), menu, 3),
+                    mc.player.getInventory(), Component.literal("Bazaar ➜ Stonk of Stonks")));
+        });
+        context.waitFor(mc -> result.isDone(), 160);
+        if (!result.join()) throw new AssertionError("Direct Bazaar search did not verify the returned product");
+        context.runOnClient(mc -> mc.gui.setScreen(null));
+    }
+
+    private static void checkClaimShortcut(ClientGameTestContext context) {
+        var trade = new com.coflnet.flipper.trading.Trade();
+        trade.displayName = "Coal";
+        trade.productId = "COAL";
+        var market = new MarketData();
+        market.products.put("COAL", new MarketData.Product());
+        context.runOnClient(mc -> {
+            var inv = mc.player.getInventory();
+            var items = new SimpleContainer(27);
+            items.setItem(10, tagged(item("BUY Coal"), "COAL"));
+            var menu = new ChestMenu(MenuType.GENERIC_9x3, 13, inv, items, 3);
+            var original = inv.getItem(7);
+            var previousMenu = mc.player.containerMenu;
+            try {
+                mc.gui.setScreen(new ContainerScreen(menu, inv, Component.literal("Co-op Bazaar Orders")));
+                mc.player.containerMenu = menu;
+                inv.setItem(7, ItemStack.EMPTY);
+                var trader = com.coflnet.flipper.trading.Trader.get();
+                var click = trader.getClass().getDeclaredMethod("rightClickInventoryProduct", trade.getClass(), MarketData.class);
+                click.setAccessible(true);
+                if ((Boolean) click.invoke(trader, trade, market)) throw new AssertionError("Clicked a menu row as inventory");
+                var coal = tagged(item("Coal"), "COAL");
+                coal.setCount(8);
+                inv.setItem(7, coal);
+                if (!(Boolean) click.invoke(trader, trade, market) || menu.getCarried().getCount() != 4
+                        || inv.getItem(7).getCount() != 4) throw new AssertionError("Expected right click on the claimed inventory stack");
+            } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+            finally {
+                menu.setCarried(ItemStack.EMPTY);
+                mc.player.containerMenu = previousMenu;
+                inv.setItem(7, original);
+                mc.gui.setScreen(null);
+            }
+        });
+    }
+
+    private static void checkFlipRetry(ClientGameTestContext context) {
+        var target = new ScreenUtil.GuiOrder();
+        target.itemName = "Coal";
+        target.amount = 2;
+        context.runOnClient(mc -> {
+            var menu = new SimpleContainer(27);
+            menu.setItem(14, item("Flip Order"));
+            mc.gui.setScreen(new ContainerScreen(new ChestMenu(MenuType.GENERIC_9x3, 7, mc.player.getInventory(), menu, 3),
+                    mc.player.getInventory(), Component.literal("Order Options")));
+            SignInput.clear();
+        });
+        var result = CompletableFuture.supplyAsync(() -> {
+            try {
+                var trader = com.coflnet.flipper.trading.Trader.get();
+                var submit = trader.getClass().getDeclaredMethod("submitFlip", ScreenUtil.GuiOrder.class, double.class);
+                submit.setAccessible(true);
+                return (Boolean) submit.invoke(trader, target, 4.5);
+            } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+        });
+        context.waitFor(mc -> "4.5".equals(SignInput.pendingText), 60);
+        long first = SignInput.pendingAt;
+        context.waitFor(mc -> SignInput.pendingAt > first, 60);
+        context.runOnClient(mc -> SignInput.takeIfFresh(3000));
+        context.waitTicks(16);
+        if (SignInput.pendingText != null) throw new AssertionError("Retried a submitted flip");
+        context.runOnClient(mc -> net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents.GAME.invoker()
+                .onReceiveGameMessage(Component.literal("[Bazaar] Order Flipped! 2x Coal for 3 coins of total expected profit."), false));
+        context.waitFor(mc -> result.isDone(), 100);
+        if (!result.join()) throw new AssertionError("Missed the matching flip receipt");
+        context.runOnClient(mc -> mc.gui.setScreen(null));
+    }
+
+    private static void checkBazaarAccounting() {
+        try {
+            var limit = com.coflnet.flipper.trading.BazaarDailyLimit.class;
+            var receive = limit.getDeclaredMethod("onEvent", com.coflnet.flipper.trading.BazaarChatEvent.class);
+            receive.setAccessible(true);
+            long start = com.coflnet.flipper.trading.BazaarDailyLimit.remaining();
+            for (String line : List.of("[Bazaar] Buy Order Setup! 10x Coal for 20 coins.",
+                    "[Bazaar] Sell Offer Setup! 2x Coal for 10 coins.")) {
+                receive.invoke(null, com.coflnet.flipper.trading.BazaarChatEvent.parse(line));
+            }
+            receive.invoke(null, com.coflnet.flipper.trading.BazaarChatEvent.parse("[Bazaar] Sold 1x Coal for 4.2 coins!"));
+            receive.invoke(null, com.coflnet.flipper.trading.BazaarChatEvent.parse("[Bazaar] Bought 1x Coal for 5.8 coins!"));
+            receive.invoke(null, com.coflnet.flipper.trading.BazaarChatEvent.parse(
+                    "[Bazaar] Order Flipped! 10x Coal for 20 coins of total expected profit."));
+            receive.invoke(null, com.coflnet.flipper.trading.BazaarChatEvent.parse(
+                    "[Bazaar] Your Buy Order for 10x Coal was filled!"));
+            receive.invoke(null, com.coflnet.flipper.trading.BazaarChatEvent.parse(
+                    "[Bazaar] Cancelled! Refunded 10x Coal from cancelling Sell Offer!"));
+            if (start - com.coflnet.flipper.trading.BazaarDailyLimit.remaining() != 40
+                    || com.coflnet.flipper.trading.BazaarDailyLimit.LIMIT_COINS != 15_000_000_000L)
+                throw new AssertionError("Combined daily budget did not count each new setup and instant trade exactly once");
+            if (com.coflnet.flipper.trading.BazaarChatEvent.parse(
+                    "You reached the daily limit of coins you may create orders for on the Bazaar!").type
+                    != com.coflnet.flipper.trading.BazaarChatEvent.Type.DAILY_BUY_LIMIT)
+                throw new AssertionError("Missing server limit signal");
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    private static void checkGemSack(Minecraft mc) {
+        try {
+            var progress = (NpcFlipProgress) npcField("progress").get(null);
+            var inventory = mc.player.getInventory();
+            var step = npcField("step");
+            var advance = NpcFlipper.class.getDeclaredMethod("advance", Minecraft.class, long.class);
+            advance.setAccessible(true);
+            var onChat = NpcFlipper.class.getDeclaredMethod("onChat", Minecraft.class, String.class);
+            onChat.setAccessible(true);
+            var lease = AutomationGate.tryAcquire(NpcFlipper.OWNER, false);
+            if (lease == null) throw new AssertionError("Missing gem test lease");
+            npcField("lease").set(null, lease);
+            try {
+                for (String gem : List.of("AMETHYST","PERIDOT","SAPPHIRE")) {
+                    int price = gem.equals("PERIDOT") ? 6 : 4;
+                    String raw = "ROUGH_" + gem + "_GEM";
+                    progress.select(raw);
+                    progress.batch(NpcFlipProgress.Batch.SELL, 2048);
+                    String name = gem.charAt(0) + gem.substring(1).toLowerCase(java.util.Locale.ROOT);
+                    var menu = new SimpleContainer(27);
+                    menu.setItem(13, tagged(item("\uE008 Rough " + name + " Gemstone"), raw));
+                    menu.setItem(15, tagged(item("Create Buy Order"), "MENU_MAP"));
+                    mc.gui.setScreen(new ContainerScreen(new ChestMenu(MenuType.GENERIC_9x3, 5, inventory, menu, 3),
+                            inventory, Component.literal("Mining ➜ Rough " + name)));
+                    setNpcStep(step, "PRODUCT");
+                    advance.invoke(null, mc, System.currentTimeMillis());
+                    if (!step.get(null).toString().equals("AMOUNT")) throw new AssertionError("Gem product preview did not open amount");
+                    menu = new SimpleContainer(27);
+                    menu.setItem(10, tagged(item("Same as Top Order", "Unit price: 2.4 coins"), raw));
+                    mc.gui.setScreen(new ContainerScreen(new ChestMenu(MenuType.GENERIC_9x3, 5, inventory, menu, 3),
+                            inventory, Component.literal("How much do you want to pay?")));
+                    setNpcStep(step, "PRICE");
+                    advance.invoke(null, mc, System.currentTimeMillis());
+                    if (!step.get(null).toString().equals("CONFIRM_BUY")
+                            || !NpcFlipper.buyConfirmation(tagged(item("Buy Order", "Price per unit: 2.4 coins",
+                            "Order: 71,680x \uE008 Rough " + name + " Gemstone", "Total price: 172,032 coins"), raw)))
+                        throw new AssertionError("Matching top order for " + name);
+                    menu = new SimpleContainer(27);
+                    var gemButton = tagged(item(name + " Gemstones", "Rough: 48 (48)", "Flawed: 25 (2,000)", "Stored: 2,048/512k"), raw);
+                    menu.setItem(14, gemButton);
+                    mc.gui.setScreen(new ContainerScreen(new ChestMenu(MenuType.GENERIC_9x3, 5, inventory, menu, 3),
+                            inventory, Component.literal("Gemstones Sack")));
+                    setNpcStep(step, "MINING_SACK");
+                    advance.invoke(null, mc, System.currentTimeMillis());
+                    if (!step.get(null).toString().equals("CLAIM_ACK")) throw new AssertionError("Gemstone sack pickup");
+                    var trades = new SimpleContainer(27);
+                    mc.gui.setScreen(new ContainerScreen(new ChestMenu(MenuType.GENERIC_9x3, 5, inventory, trades, 3),
+                            inventory, Component.literal("Trades")));
+                    long before = progress.sold();
+                    for (String tier : List.of("Flawed", "Rough")) {
+                        int count = tier.equals("Rough") ? 48 : 25;
+                        int amount = count * price * (tier.equals("Rough") ? 1 : 80);
+                        String label = "\uE008 " + tier + " " + name + " Gemstone";
+                        var stack = tagged(item(label), tier.toUpperCase(java.util.Locale.ROOT) + "_" + gem + "_GEM");
+                        stack.setCount(count);
+                        inventory.setItem(7,stack);
+                        setNpcStep(step,"TRADES");
+                        advance.invoke(null, mc, System.currentTimeMillis());
+                        if (!step.get(null).toString().equals("SALE_ACK")) throw new AssertionError("Gem sale");
+                        onChat.invoke(null, mc, "You sold " + label + " x" + count + " for " + amount + " Coins!");
+                        inventory.setItem(7,ItemStack.EMPTY);
+                        if (!step.get(null).toString().equals("TRADES")) throw new AssertionError("Gem receipt");
+                    }
+                    if (progress.refundQuantity() != 0 || progress.sold()-before != 2048L*price) throw new AssertionError("Gem accounting");
+                    progress.batch(NpcFlipProgress.Batch.NONE, 0);
+                }
+            } finally {
+                progress.select("HARD_STONE");
+                var finish = NpcFlipper.class.getDeclaredMethod("finish", Minecraft.class, String.class, long.class);
+                finish.setAccessible(true);
+                finish.invoke(null, mc, "Test", 0L);
+            }
+        } catch (ReflectiveOperationException | java.io.IOException e) { throw new AssertionError(e); }
+    }
+
+    private static ItemStack tagged(ItemStack item, String id) {
+        var tag = new net.minecraft.nbt.CompoundTag();
+        tag.putString("id", id);
+        item.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
+        return item;
     }
 
     private static void checkHotkey(ClientGameTestContext context) {
@@ -360,8 +649,13 @@ public final class NpcFlipperGameTest implements FabricClientGameTest {
                 var id = module.getClass().getDeclaredMethod("id");
                 id.setAccessible(true);
                 ids.add((String) id.invoke(module));
+                if ("bazaar".equals(id.invoke(module))) {
+                    var groups = module.getClass().getDeclaredMethod("groups");
+                    groups.setAccessible(true);
+                    if (!groups.invoke(module).toString().contains("Toggle[name=NPC Flipping")) throw new AssertionError("Missing embedded NPC toggle");
+                }
             }
-            if (!ids.contains("npc_flipper") || ids.indexOf("npc_flipper") + 1 != ids.indexOf("bazaar"))
+            if (ids.contains("npc_flipper") || !ids.contains("bazaar"))
                 throw new AssertionError("Trading modules are out of order");
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
