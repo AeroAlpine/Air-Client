@@ -67,7 +67,7 @@ final class CraftDesk {
         CraftPlanner.Plan plan;
         boolean verified, produced, listed, listingAttempt, compactStarted, parked;
         int remaining;
-        long retryAfter, lastRepriceAt, openedAt=System.currentTimeMillis(), reconsiderAfter;
+        long retryAfter, lastRepriceAt, openedAt=System.currentTimeMillis(), reconsiderAfter, producedAt;
         int betterScans;
         boolean crafting;
         Job(CraftPlanner.Plan p) { plan=p; remaining=p.batches()*p.recipe().count(); }
@@ -133,14 +133,24 @@ final class CraftDesk {
             case COMPACTOR -> cfg.compactorFlipping;
         };
     }
+    /**
+     * Rows kept free for sell offers of normal flips. A filled buy order frees its own row for
+     * the sell offer, so a buy order needs no second row. Only a partly filled order does: its
+     * claimed part is listed while the rest still waits (one row each), plus one spare row while
+     * any order with more than one item could fill partly next.
+     */
     static int normalSellReserve(List<ScreenUtil.GuiOrder> rows,Set<String> craft) {
-        var sells=new HashSet<String>(); var buys=new HashSet<String>();
+        var sells=new HashSet<String>(); var partial=new HashSet<String>();
+        boolean couldSplit=false;
         for(var o:rows) {
             String id=id(o);
-            if(!o.otherCoopMember && !craft.contains(id)) (o.sellSide?sells:buys).add(id);
+            if(o.otherCoopMember || craft.contains(id)) continue;
+            if(o.sellSide) { sells.add(id); continue; }
+            if(o.filled>0 && o.filled<o.amount) partial.add(id);
+            else if(o.filled==0 && o.amount>1) couldSplit=true;
         }
-        buys.removeAll(sells);
-        return buys.size();
+        partial.removeAll(sells);
+        return partial.size()+(couldSplit?1:0);
     }
     int freeSlots(FlipperConfig cfg,List<ScreenUtil.GuiOrder> rows) {
         return Math.max(0,rawFree(cfg,rows));
@@ -149,11 +159,36 @@ final class CraftDesk {
         var slots=new HashSet<String>();
         for(var j:state.jobs) {
             if(!enabled(j,cfg) || j.parked) continue;
-            if(!j.produced && !j.listed && !j.compactStarted) for(String id:j.plan.buys()) if(!stocked.contains(id) && !cheapInstant.contains(id)) slots.add("B"+id);
-            if(j.plan.mode()!=CraftPlanner.Mode.AUCTION) slots.add("S"+j.id());
+            // The sell offer reuses the row of the last ingredient buy order: that order is
+            // filled and claimed before anything can be crafted and listed.
+            var jobSlots=new HashSet<String>();
+            if(!j.produced && !j.listed && !j.compactStarted) for(String id:j.plan.buys()) if(!stocked.contains(id) && !cheapInstant.contains(id)) jobSlots.add("B"+id);
+            if(j.plan.mode()!=CraftPlanner.Mode.AUCTION && jobSlots.isEmpty()) jobSlots.add("S"+j.id());
+            slots.addAll(jobSlots);
         }
         for(var o:rows) if(!o.otherCoopMember) slots.remove((o.sellSide?"S":"B")+id(o));
         return NpcFlipper.regularSlots(cfg.maxOrders)-BazaarLimits.countedOrders(rows)-normalSellReserve(rows,owned)-slots.size();
+    }
+    private final Map<String,Integer> verifyFailures = new HashMap<>();
+    private volatile long craftDemandAt;
+    private volatile int craftDemandRows;
+    private int activeJobs(FlipperConfig cfg) {
+        return (int) state.jobs.stream().filter(j -> enabled(j,cfg) && !j.parked && !j.listed).count();
+    }
+    /**
+     * Order rows the normal flipper leaves free for a craft the planner chose but could not
+     * start for lack of rows (four at most, for ten minutes, while fewer than
+     * {@code craftParallel} crafts run). Nothing is held back for crafts that are not worth it.
+     */
+    int craftReserve(FlipperConfig cfg) {
+        if (!cfg.craftFlipping && !cfg.compactorFlipping) return 0;
+        if (System.currentTimeMillis() - craftDemandAt > 10 * 60_000L) return 0;
+        if (activeJobs(cfg) >= Math.max(1, cfg.craftParallel)) return 0;
+        return Math.max(0, Math.min(4, craftDemandRows));
+    }
+    /** Free order rows the normal flipper may use. */
+    int normalFreeSlots(FlipperConfig cfg, List<ScreenUtil.GuiOrder> rows) {
+        return Math.max(0, rawFree(cfg,rows) - craftReserve(cfg));
     }
     double cashReserve() { return state.jobs.isEmpty()?0:reservedCash; }
     private void reserves(Map<String,Integer> needed,Map<String,Integer> held,MarketData market,FlipperConfig cfg) {
@@ -202,10 +237,10 @@ final class CraftDesk {
                     progress+=Math.min(1,(stock.getOrDefault(e.getKey(),0)+filled)/(double)e.getValue());
                 }
                 progress/=j.plan.materials().size();
-                int released=uniqueBuys.size()+(j.plan.mode()==CraftPlanner.Mode.AUCTION?0:1);
+                int released=CraftPlanner.rows(uniqueBuys.size(),j.plan.mode()==CraftPlanner.Mode.AUCTION);
                 double extra=CraftPlanner.allocate(List.of(),alternatives,market,cfg,Math.max(0,cash),daily,free+released,0).score()-baseline;
-                j.betterScans=extra>1.3*j.plan.score()?j.betterScans+1:0;
-                if(releaseForAlternative(j.plan.score(),extra,progress,j.betterScans)) {
+                j.betterScans=extra>1.3*CraftPlanner.craftWeight(cfg)*j.plan.score()?j.betterScans+1:0;
+                if(releaseForAlternative(CraftPlanner.craftWeight(cfg)*j.plan.score(),extra,progress,j.betterScans)) {
                     j.parked=true;j.reconsiderAfter=now+120_000;j.betterScans=0;changed=true;
                     nextPlan=0;
                     break;
@@ -337,7 +372,7 @@ final class CraftDesk {
 
         boolean canPlan = (cfg.craftFlipping || cfg.compactorFlipping)
                 && !BazaarDailyLimit.reached() && !BazaarLimits.sessionCapReached(cfg);
-        if (marketPlan == null && canPlan && now >= nextPlan && state.jobs.size()<5 && !state.jobs.isEmpty()
+        if (marketPlan == null && canPlan && now >= nextPlan && activeJobs(cfg)<Math.max(1,cfg.craftParallel) && state.jobs.size()<6 && !state.jobs.isEmpty()
                 && state.jobs.stream().noneMatch(j->j.parked || j.listed) && freeSlots(cfg,snapshot)<2) {
             planLog("Kein neuer Craft-Plan: nur " + freeSlots(cfg,snapshot) + " freie Order-Slots (Orders="
                     + snapshot.size() + ", davon Coop=" + snapshot.stream().filter(o->o.otherCoopMember).count()
@@ -345,7 +380,7 @@ final class CraftDesk {
         } else if ((cfg.craftFlipping || cfg.compactorFlipping) && !canPlan) {
             planLog("Kein neuer Craft-Plan: Tageslimit oder Session-Limit erreicht");
         }
-        if (marketPlan == null && canPlan && now >= nextPlan && state.jobs.size()<5
+        if (marketPlan == null && canPlan && now >= nextPlan && activeJobs(cfg)<Math.max(1,cfg.craftParallel) && state.jobs.size()<6
                 && (state.jobs.isEmpty() || state.jobs.stream().anyMatch(j->j.parked || j.listed) || freeSlots(cfg,snapshot)>=2)) {
             if (rows == null) rows = trader.craftBook();
             if (rows == null) return defer("Waiting for complete order book");
@@ -365,6 +400,11 @@ final class CraftDesk {
                 unavailable.put(j.id(),now+900_000);
                 state.jobs.remove(j);status="Recipe unavailable: "+j.id();
                 System.out.println("[Craft] " + status);
+                // Twice not craftable (locked, or a different recipe than the catalog): for good.
+                if (verifyFailures.merge(j.id(),1,Integer::sum) >= 2 && cfg.blockCraftRecipe(j.id())) {
+                    com.coflnet.flipper.FlipperMod.message("§6[Craft] §c" + j.plan.recipe().name()
+                            + " dauerhaft gesperrt: §7Rezept nicht craftbar (gesperrt oder anders als erwartet).");
+                }
                 nextPlan=0;
             }
             save();return true;
@@ -373,7 +413,7 @@ final class CraftDesk {
         if(rows==null) return defer("Waiting for complete order book");
         for(var j:state.jobs) {
             if(!j.produced && inv.getOrDefault(j.id(),0)>=j.remaining) {
-                j.produced=true;j.crafting=false;j.retryAfter=0;save();
+                j.produced=true;j.producedAt=System.currentTimeMillis();j.crafting=false;j.retryAfter=0;save();
             }
             if(j.retryAfter>now || !enabled(j,cfg)) continue;
             if(j.produced || j.listed || j.listingAttempt) {
@@ -399,10 +439,12 @@ final class CraftDesk {
                 preferred.add(id);
             }
         }
+        preferred.addAll(withinInstantBudget(needed, held, market, cfg));
         cheapInstant = Set.copyOf(preferred);
         reserves(needed,held,market,cfg);
         for(String id:List.copyOf(state.instantTarget.keySet())) {
-            int missing=state.instantTarget.get(id)-held.getOrDefault(id,0);
+            // A craft consumes what was bought: the target never exceeds what open jobs still need.
+            int missing=Math.min(state.instantTarget.get(id),needed.getOrDefault(id,0))-held.getOrDefault(id,0);
             if(missing<=0) {
                 state.instantTarget.remove(id);state.instantAt.remove(id);state.instantQty.remove(id);
                 state.confirmedInstant.remove(id);save();
@@ -411,11 +453,17 @@ final class CraftDesk {
                 boolean bought=BazaarChatListener.since(at).stream().map(row->row.event).filter(Objects::nonNull)
                         .anyMatch(ev->ev.type==BazaarChatEvent.Type.OTHER && ev.side==BazaarChatEvent.Side.BUY
                                 && id.equals(ItemNames.productId(ev.item)) && ev.qty==state.instantQty.getOrDefault(id,-1));
-                if(bought && state.confirmedInstant.add(id)) save();
+                // Split purchases (2x 64) never match the quantity: after 20 s check the sacks anyway.
+                if((bought || now-at>20_000) && state.confirmedInstant.add(id)) save();
                 if(state.confirmedInstant.contains(id) && now-at>3500 && ScreenUtil.freeInventorySlots()*64L>=missing+64) {
                     state.instantAt.put(id,now+15_000);save();
                     int before=inv.getOrDefault(id,0);
-                    menu.withdrawFromSack(id,missing,before+missing);
+                    if(!menu.withdrawFromSack(id,missing,before+missing)) {
+                        // Not (or not all) in the sacks: the delivery is over. Buy what is still missing.
+                        System.out.println("[Craft] "+id+": Lieferung nicht (vollständig) im Sack, kaufe Rest neu");
+                        state.instantTarget.remove(id);state.instantAt.remove(id);state.instantQty.remove(id);
+                        state.confirmedInstant.remove(id);instantRetryAt.remove(id);save();
+                    }
                     return true;
                 }
             }
@@ -481,9 +529,42 @@ final class CraftDesk {
             }
             return true;
         }
+        for (String id : needed.keySet()) {
+            if (cfg.isBlocked(id, ItemNames.displayName(id)) && !NpcFlipper.isReservedItem(id)) {
+                abandonFor(id, cfg, now);
+                return true;
+            }
+        }
         var blockedPurchases = new ArrayList<String>();
-        for(var e:needed.entrySet()) {
+        // Cheapest purchase first: an ingredient that can't be bought (a Garden mutation)
+        // shows up before the expensive ones were paid for.
+        // Buy orders first (they take time to fill), instant buys only once a craft's buy
+        // orders are complete: no coins and no inventory tied up in half a craft, and the
+        // order rows are known before anything is paid instantly.
+        java.util.function.Predicate<String> instantInput = k -> cheapInstant.contains(k)
+                || state.jobs.stream().anyMatch(j -> enabled(j,cfg) && j.plan.instant().contains(k));
+        var purchaseOrder = new ArrayList<>(needed.entrySet());
+        purchaseOrder.sort(Comparator.comparing((Map.Entry<String,Integer> e) -> instantInput.test(e.getKey()))
+                .thenComparingDouble(e -> {
+            var q = market.products.get(e.getKey());
+            int n = Math.max(0, e.getValue() - held.getOrDefault(e.getKey(), 0));
+            return q == null || q.bestBid <= 0 ? Double.MAX_VALUE : n * (q.bestBid + .1);
+        }));
+        var waitingForOrders = new HashSet<String>();
+        for (var j : state.jobs) {
+            if (!enabled(j,cfg) || j.parked || j.produced || j.listed || j.compactStarted) continue;
+            boolean ordersOpen = j.plan.materials().keySet().stream().anyMatch(k -> !instantInput.test(k)
+                    && held.getOrDefault(k,0) < needed.getOrDefault(k,0));
+            if (ordersOpen) waitingForOrders.addAll(j.plan.materials().keySet());
+        }
+        for(var e:purchaseOrder) {
             String id=e.getKey();
+            if (instantInput.test(id) && waitingForOrders.contains(id)
+                    && state.jobs.stream().filter(j -> enabled(j,cfg) && !j.parked && j.plan.materials().containsKey(id))
+                    .allMatch(j -> j.plan.materials().keySet().stream().anyMatch(k -> !instantInput.test(k)
+                            && held.getOrDefault(k,0) < needed.getOrDefault(k,0)))) {
+                continue;
+            }
             int missing=e.getValue()-held.getOrDefault(id,0);
             if(missing<=0 || state.orders.containsKey(id) || state.instantTarget.containsKey(id)) continue;
             if(rows.stream().anyMatch(o->!o.otherCoopMember && !o.sellSide && id(o).equals(id))) continue;
@@ -519,12 +600,72 @@ final class CraftDesk {
                     ticket.observed=true;save();
                 }
             }
-            status=(instant?"Instant buy ":"Buy order ")+id;nextAction=now+1500;return true;
+            status=(instant?"Instant buy ":"Buy order ")+id;nextAction=now+600;return true;
         }
         if (!blockedPurchases.isEmpty()) return defer("Ingredient purchases blocked: " + blockedPurchases);
         if (!state.instantTarget.isEmpty()) return defer("Waiting for instant-buy delivery " + state.instantTarget.keySet());
         return waitForOrders("Waiting for ingredient orders " + state.orders.keySet());
     }
+    /**
+     * Instant buys whose extra cost keeps every craft that needs them within
+     * {@code craftInstaMaxLossPercent} of its profit. Cheapest premium first.
+     */
+    private Set<String> withinInstantBudget(Map<String,Integer> needed, Map<String,Integer> held,
+                                            MarketData market, FlipperConfig cfg) {
+        var premiums = new HashMap<String,Double>();
+        for (var e : needed.entrySet()) {
+            int missing = e.getValue() - held.getOrDefault(e.getKey(), 0);
+            var q = market.products.get(e.getKey());
+            if (missing <= 0 || q == null || q.bestBid <= 0) continue;
+            double premium = q.instantCost(missing) - missing * (q.bestBid + .1);
+            if (Double.isFinite(premium)) premiums.put(e.getKey(), Math.max(0, premium));
+        }
+        var used = new HashMap<Job,Double>();
+        var chosen = new HashSet<String>();
+        var ids = new ArrayList<>(premiums.keySet());
+        ids.sort(Comparator.comparingDouble(premiums::get));
+        for (String id : ids) {
+            double premium = premiums.get(id);
+            var users = state.jobs.stream().filter(j -> enabled(j,cfg) && !j.parked && !j.produced && !j.listed
+                    && j.plan.materials().containsKey(id)).toList();
+            if (users.isEmpty()) continue;
+            boolean fits = true;
+            for (var j : users) {
+                double share = premium * j.plan.materials().get(id) / Math.max(1, needed.get(id));
+                if (used.getOrDefault(j, 0.0) + share > cfg.craftInstaMaxLossPercent / 100 * Math.max(0, j.plan.profit())) {
+                    fits = false;
+                    break;
+                }
+            }
+            if (!fits || !purchaseAllowed(id, market.products.get(id).instantCost(needed.get(id) - held.getOrDefault(id, 0))
+                    / (needed.get(id) - held.getOrDefault(id, 0)), needed.get(id) - held.getOrDefault(id, 0), true, market, cfg)) continue;
+            for (var j : users) used.merge(j, premium * j.plan.materials().get(id) / Math.max(1, needed.get(id)), Double::sum);
+            chosen.add(id);
+        }
+        return chosen;
+    }
+
+    /** An ingredient that cannot be bought on the Bazaar: every craft that needs it is given up. */
+    private void abandonFor(String material, FlipperConfig cfg, long now) {
+        for (var j : List.copyOf(state.jobs)) {
+            if (j.produced || j.listed || j.compactStarted || j.crafting || !j.plan.materials().containsKey(material)) continue;
+            unavailable.put(j.id(), now + 24 * 3_600_000L);
+            cfg.blockCraftRecipe(j.id());
+            state.jobs.remove(j);
+            System.out.println("[Craft] " + j.id() + " abgebrochen: " + material + " ist im Bazaar nicht kaufbar");
+            com.coflnet.flipper.FlipperMod.message("\u00a76[Craft] \u00a7c" + j.plan.recipe().name()
+                    + " dauerhaft gesperrt: \u00a7f" + ItemNames.displayName(material) + "\u00a7c ist nicht im Bazaar kaufbar."
+                    + " \u00a77Gekaufte Zutaten bleiben in der Ender Chest.");
+        }
+        var stillNeeded = need(cfg).keySet();
+        // Ingredients no craft needs any more are handed back: the bot stops owning those cells.
+        state.storage.entrySet().removeIf(e -> !stillNeeded.contains(e.getValue().id())
+                && state.jobs.stream().noneMatch(j -> j.id().equals(e.getValue().id())));
+        nextPlan = 0;
+        status = "Gave up crafts needing " + material;
+        save();
+    }
+
     private void queueMarketPlan(MarketData quotes, FlipperConfig cfg, long purse, double invest,
                                  List<ScreenUtil.GuiOrder> rows, long now) {
         var excluded = new HashSet<>(CraftMenu.inventory().keySet());
@@ -540,13 +681,14 @@ final class CraftDesk {
         var tiers = ScreenUtil.sync(() -> CollectionTracker.tiers(Minecraft.getInstance()));
         if (tiers == null) return;
         var normal = trader.craftAlternatives(quotes,cash,excluded,slots);
+        int reserve = Math.min(slots, craftReserve(cfg));
         planLog("Plane: Cash=" + ScreenUtil.formatCoins((long) cash) + " Tageslimit=" + ScreenUtil.formatCoins((long) daily)
                 + " Order-Slots=" + slots + " Inventar=" + inventorySlots + " AH-Slots=" + auctionSlots);
         nextPlan = now+30_000;
         marketPlanStarted = now;
         marketPlan = Trader.analyze(() -> {
             var candidates = CraftPlanner.candidates(quotes,cfg,tiers,excluded,cash,inventorySlots,auctionSlots);
-            return CraftPlanner.allocate(candidates,normal,quotes,cfg,cash,daily,slots,auctionSlots);
+            return CraftPlanner.allocate(candidates,normal,quotes,cfg,cash,daily,slots,auctionSlots,reserve);
         }).exceptionally(error -> {
             System.out.println("[Craft] Market analysis failed: " + error.getMessage());
             return null;
@@ -576,7 +718,7 @@ final class CraftDesk {
             boolean auction = plan.mode()==CraftPlanner.Mode.AUCTION;
             var buys = plan.buys();
             buys.removeAll(sharedBuys);
-            int requiredSlots = buys.size() + (auction ? 0 : 1);
+            int requiredSlots = CraftPlanner.rows(buys.size(), auction);
             double volume = plan.cost() + (auction ? 0 : plan.gross());
             String skip = !enabled(job,cfg) ? "disabled"
                     : unavailable.getOrDefault(job.id(),0L)>System.currentTimeMillis() ? "recipe unavailable"
@@ -589,6 +731,10 @@ final class CraftDesk {
                     : requiredSlots>slots ? "needs " + requiredSlots + " order slots, " + slots + " free"
                     : auction && auctionSlots==0 ? "no AH slot" : null;
             if (skip != null) {
+                if (requiredSlots > slots && skip.startsWith("needs ")) {
+                    craftDemandAt = System.currentTimeMillis();
+                    craftDemandRows = requiredSlots;
+                }
                 planLog("Plan " + job.id() + " verworfen: " + skip);
                 continue;
             }
@@ -599,7 +745,8 @@ final class CraftDesk {
             sharedBuys.addAll(buys);
             state.jobs.add(job);
             added++;
-            if (state.jobs.size()==5) break;
+            craftDemandAt = 0;
+            if (activeJobs(cfg) >= Math.max(1,cfg.craftParallel) || state.jobs.size() >= 6) break;
         }
         if (added == 0) return false;
         stocked = Set.of();
@@ -650,7 +797,7 @@ final class CraftDesk {
             double gross=ah?Math.min(p.gross(),quote.price()):(output.bestAsk-.1)*n;
             double net=gross*(1-(ah?AhFlipperMod.CONFIG.ahFeePercent:cfg.taxPercent)/100)-cost;
             double hours=wait+p.workHours()+(ah?n/(.3*quote.unitsPerHour()):168*n/(.6*output.buyMovingWeek));
-            if(cost-base>(net+cost-base)*cfg.craftInstaPremiumPercent/100+.01 ||
+            if(cost-base>(net+cost-base)*cfg.craftInstaMaxLossPercent/100+.01 ||
                     !CraftPlanner.qualifies(p.mode(),net,net/cost,net/hours,hours,cfg)) return false;
         return true;
     }
@@ -739,7 +886,7 @@ final class CraftDesk {
                 success=menu.craft(plan.recipe());
             }
             if (success) {
-                job.produced=true;
+                job.produced=true;job.producedAt=System.currentTimeMillis();
                 job.crafting=false;
                 job.retryAfter=0;
             } else {
@@ -789,12 +936,24 @@ final class CraftDesk {
         }
         return true;
     }
+    private static final long PRODUCED_WAIT_MS = 15 * 60_000L;
+    /**
+     * Whether the craft may be listed at {@code price}. Before crafting the planned return must
+     * hold. Once crafted the coins are spent: holding the item earns nothing, so it is listed as
+     * long as it does not lose more than 5% of the cost, and after 15 minutes at any price above
+     * a 15% loss (a short dip should not dump it, a falling market should not freeze it).
+     */
     private boolean canList(Job job,double price) {
         double gross=price*job.plan.recipe().count()*job.plan.batches();
         var cfg=com.coflnet.flipper.FlipperMod.CONFIG;
-        double net=gross*(1-cfg.taxPercent/100)-job.plan.cost();
-        return net>=job.plan.cost()*Math.max(.10,cfg.craftMinRoiPercent/100)
-                && net>=(job.plan.mode()==CraftPlanner.Mode.COMPACTOR?20_000:100_000);
+        double cost=job.plan.cost();
+        double net=gross*(1-cfg.taxPercent/100)-cost;
+        if(net>=cost*cfg.craftMinRoiPercent/100
+                && net>=(job.plan.mode()==CraftPlanner.Mode.COMPACTOR?20_000:100_000)) return true;
+        if(!job.produced || price<=0) return false;
+        if(job.producedAt==0) job.producedAt=System.currentTimeMillis();
+        boolean waited=System.currentTimeMillis()-job.producedAt>=PRODUCED_WAIT_MS;
+        return net>=-.05*cost || waited && net>=-.15*cost;
     }
     boolean canList(String id,double price) {
         return state.jobs.stream().filter(j->j.id().equals(id)).findFirst().map(j->canList(j,price)).orElse(false);
@@ -835,7 +994,9 @@ final class CraftDesk {
         missingOutputSince.remove(j.id());
         if(ah && AhFlipperMod.freeCraftAuctionSlots()<=0) return defer("Waiting for free AH slot");
         var quote=market.products.get(j.id());
-        if(!ah && (quote==null || !canList(j,quote.bestAsk-.1))) return defer("Craft sale below minimum: "+j.id());
+        if(!ah && (quote==null || !canList(j,quote.bestAsk-.1))) return defer("Craft sale below minimum: "+j.id()
+                +" (best offer "+(quote==null?"-":ScreenUtil.formatCoins((long)quote.bestAsk))+", cost "
+                +ScreenUtil.formatCoins((long)j.plan.cost())+")");
         if(!ah && BazaarLimits.countedOrders(rows)>=NpcFlipper.regularSlots(com.coflnet.flipper.FlipperMod.CONFIG.maxOrders)) {
             if(trader.craftFreeSlot(rows,j.id())) {status="Freed order slot for "+j.id();return true;}
             return defer("All order slots used, waiting to list "+j.id());

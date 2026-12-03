@@ -98,9 +98,22 @@ final class CraftPlanner {
         });
     }
 
+    /**
+     * Order rows a craft needs: its ingredient buy orders. The Bazaar sell offer takes the row
+     * of the last buy order, which is filled before the craft can be listed (one row if every
+     * ingredient is bought instantly). AH crafts sell outside the Bazaar.
+     */
+    static int rows(int buyOrders, boolean auction) {
+        return auction ? buyOrders : Math.max(1, buyOrders);
+    }
+
     static AuctionQuote auctionQuote(String id) {
         var quote=auctions.get(id);
         return quote!=null && System.currentTimeMillis()-quote.updated()<600_000 ? quote : null;
+    }
+    /** Craft vs normal flip weight from the settings (1 = neutral). */
+    static double craftWeight(FlipperConfig cfg) {
+        return Double.isFinite(cfg.craftWeight) && cfg.craftWeight > 0 ? cfg.craftWeight : 1;
     }
     static double weighted(double hourly, double roi) { return FlipAnalyzer.portfolioScore(hourly,roi); }
     static double buyHours(MarketData data, String id, int quantity) {
@@ -108,10 +121,15 @@ final class CraftPlanner {
         return q == null || q.sellMovingWeek <= 0 ? Double.POSITIVE_INFINITY : quantity*168/(.6*q.sellMovingWeek);
     }
     static boolean qualifies(Mode mode, double net, double roi, double hourly, double hours, FlipperConfig cfg) {
-        double floor = switch(mode) { case BAZAAR -> 100_000; case AUCTION -> 2_000_000; case COMPACTOR -> 20_000; };
-        return Double.isFinite(hourly) && net >= floor && roi >= Math.max(.10,cfg.craftMinRoiPercent/100)
-                && hourly >= Math.max(10,cfg.craftMinHourlyMillions)*1_000_000
-                && hours <= (mode == Mode.AUCTION ? 2 : .5);
+        // All limits come from the settings (in-game sliders); only a loss is never accepted.
+        double floor = switch(mode) {
+            case BAZAAR -> cfg.craftMinProfitMillions*1_000_000;
+            case AUCTION -> cfg.craftAuctionMinProfitMillions*1_000_000;
+            case COMPACTOR -> 20_000;
+        };
+        return Double.isFinite(hourly) && net > 0 && net >= floor && roi >= cfg.craftMinRoiPercent/100
+                && hourly >= cfg.craftMinHourlyMillions*1_000_000
+                && hours <= cfg.craftMaxHours;
     }
     static boolean preferCheapInstant(MarketData.Product quote, int quantity) {
         if (quote == null || quantity <= 0 || quote.bestBid <= 0) return false;
@@ -119,12 +137,37 @@ final class CraftPlanner {
         return orderCost <= 1_000_000 && quote.instantCost(quantity) - orderCost <= 250_000;
     }
 
+    /**
+     * Materials bought instantly while the extra cost of all of them stays within {@code budget}
+     * (a share of the craft's profit): saves order rows and waiting. Cheapest premium first.
+     */
+    static int instantMask(MarketData data, List<String> keys, Map<String,Integer> inputs, double budget) {
+        var order = new ArrayList<Integer>();
+        var premium = new double[keys.size()];
+        for (int i = 0; i < keys.size(); i++) {
+            var q = data.products.get(keys.get(i));
+            int n = inputs.get(keys.get(i));
+            premium[i] = q == null ? Double.POSITIVE_INFINITY : q.instantCost(n) - n*(q.bestBid+.1);
+            order.add(i);
+        }
+        order.sort(Comparator.comparingDouble(i -> premium[i]));
+        int mask = 0;
+        double used = 0;
+        for (int i : order) {
+            if (!Double.isFinite(premium[i]) || used + Math.max(0, premium[i]) > budget) break;
+            used += Math.max(0, premium[i]);
+            mask |= 1 << i;
+        }
+        return mask;
+    }
+
     static List<List<Plan>> candidates(MarketData data, FlipperConfig cfg, Map<String,Integer> tiers,
                                        Set<String> excluded, double bankroll, int inventory, int ahSlots) {
         if (cfg.craftFlipping && cfg.craftAuction) refreshAuctions(data,tiers,bankroll);
         Map<String,List<Plan>> groups = new HashMap<>();
         for (Recipe recipe : recipes) {
-            if (!recipe.unlocked(tiers) || excluded.contains(recipe.output) || cfg.isBlocked(recipe.output,recipe.name)) continue;
+            if (!recipe.unlocked(tiers) || excluded.contains(recipe.output) || cfg.isBlocked(recipe.output,recipe.name)
+                    || cfg.craftRecipeBlocked(recipe.output)) continue;
             var target = data.products.get(recipe.output);
             var ah = auctionQuote(recipe.output);
             boolean auction = target == null;
@@ -152,6 +195,7 @@ final class CraftPlanner {
                     String id = keys.get(i);
                     if (preferCheapInstant(data.products.get(id), inputs.get(id))) cheapMask |= 1 << i;
                 }
+                cheapMask |= instantMask(data, keys, inputs, cfg.craftInstaMaxLossPercent/100*(revenue-base));
                 Map<Integer, Plan> variants = new HashMap<>();
                 for (int mask=0; mask < (1<<keys.size()); mask++) {
                     var instant = new HashSet<String>();
@@ -167,7 +211,7 @@ final class CraftPlanner {
                     }
                     double work = (mode == Mode.COMPACTOR ? 13 : 20)/3600.0;
                     double hours = wait + work + sellHours, net = revenue-cost, hourly = net/hours, roi = net/cost;
-                    if (cost > bankroll || !cfg.fitsCraftInvestment(cost) || cost-base > cfg.craftInstaPremiumPercent/100*(revenue-base)
+                    if (cost > bankroll || !cfg.fitsCraftInvestment(cost) || cost-base > cfg.craftInstaMaxLossPercent/100*(revenue-base)+.01
                             || !qualifies(mode,net,roi,hourly,hours,cfg)) continue;
                     variants.put(mask, new Plan(recipe,mode,maxBatch,
                             inputs,Set.copyOf(instant),cost,gross,net,roi,sellHours,work,hourly));
@@ -193,16 +237,25 @@ final class CraftPlanner {
     record Choice(List<Plan> crafts, double score) {}
     static Choice allocate(List<List<Plan>> groups, List<FlipAnalyzer.FlipPlan> normal, MarketData market,
                            FlipperConfig cfg, double cash, double daily, int slots, int ahSlots) {
+        return allocate(groups,normal,market,cfg,cash,daily,slots,ahSlots,0);
+    }
+    /**
+     * {@code craftRows}: rows kept for crafts. Normal flips may not use them, so a craft that
+     * qualifies on its own is not pushed out by a normal flip with a slightly better score.
+     */
+    static Choice allocate(List<List<Plan>> groups, List<FlipAnalyzer.FlipPlan> normal, MarketData market,
+                           FlipperConfig cfg, double cash, double daily, int slots, int ahSlots, int craftRows) {
         // Bound planning latency when many recipes have up to 512 instant-buy combinations.
         long deadline=System.nanoTime()+450_000_000L;
-        return choose(groups,0,new ArrayList<>(),normal,market,cfg,cash,daily,slots,ahSlots,deadline);
+        return choose(groups,0,new ArrayList<>(),normal,market,cfg,cash,daily,slots,ahSlots,deadline,slots,craftRows);
     }
     private static Choice choose(List<List<Plan>> groups, int index, List<Plan> selected,
                                  List<FlipAnalyzer.FlipPlan> normal, MarketData market, FlipperConfig cfg,
-                                 double cash, double daily, int slots, int ahSlots,long deadline) {
+                                 double cash, double daily, int slots, int ahSlots,long deadline,
+                                 int startSlots, int craftRows) {
         if (slots < 0 || cash < 0 || daily < 0 || ahSlots < 0) return new Choice(List.of(),-1);
         if (index < groups.size() && System.nanoTime()<deadline) {
-            Choice best = choose(groups,index+1,selected,normal,market,cfg,cash,daily,slots,ahSlots,deadline);
+            Choice best = choose(groups,index+1,selected,normal,market,cfg,cash,daily,slots,ahSlots,deadline,startSlots,craftRows);
             var seen = new HashSet<String>();
             for (Plan p : groups.get(index)) {
                 if (System.nanoTime()>=deadline) break;
@@ -216,7 +269,8 @@ final class CraftPlanner {
                 selected.add(p);
                 Choice next = choose(groups,index+1,selected,normal,market,cfg,cash-p.cost,
                         daily-p.cost-(p.mode == Mode.AUCTION ? 0 : p.gross),
-                        slots-buys.size()-(p.mode == Mode.AUCTION ? 0 : 1), ahSlots-(p.mode == Mode.AUCTION ? 1 : 0),deadline);
+                        slots-rows(buys.size(),p.mode == Mode.AUCTION), ahSlots-(p.mode == Mode.AUCTION ? 1 : 0),deadline,
+                        startSlots,craftRows);
                 selected.removeLast();
                 if (next.score > best.score) best=next;
             }
@@ -234,8 +288,10 @@ final class CraftPlanner {
             double wait=p.buys().stream().mapToDouble(id -> buyHours(market,id,totals.get(id))).max().orElse(0);
             double hours=wait+p.sellHours+p.workHours;
             if (!qualifies(p.mode,p.profit,p.roi,p.profit/hours,hours,cfg)) return new Choice(List.of(),-1);
-            score+=weighted(p.profit/hours,p.roi);
+            score+=craftWeight(cfg)*weighted(p.profit/hours,p.roi);
         }
+        // Rows kept for crafts that the chosen crafts did not use stay out of reach of normal flips.
+        slots -= Math.max(0, craftRows - (startSlots - slots));
         for (var n : normal) {
             if(slots<2) break;
             if(ids.contains(n.productId) || n.stake>cash || n.qty*(n.buyPrice+n.sellPrice)>daily) continue;

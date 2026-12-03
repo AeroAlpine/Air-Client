@@ -66,6 +66,25 @@ public final class NpcFlipper implements ClientModInitializer {
             return 0;
         }
     }
+    /** All items the NPC flipper knows, for the item picker. */
+    public static List<String> productNames() {
+        return java.util.Arrays.stream(Product.values()).map(p -> p.name).toList();
+    }
+    /** The picked items; all of them while nothing was configured. */
+    public static List<String> selectedNames() {
+        var list = FlipperMod.CONFIG.npcItems;
+        return list == null ? productNames() : List.copyOf(list);
+    }
+    private static boolean allowed(Product p) {
+        var list = FlipperMod.CONFIG.npcItems;
+        return list == null || list.stream().anyMatch(p.name::equalsIgnoreCase);
+    }
+    /** Order rows the NPC flipper uses: one per picked item, three at most. */
+    static int maxOrders() {
+        int n = 0;
+        for (Product p : Product.values()) if (allowed(p)) n++;
+        return Math.min(MAX_ORDERS, n);
+    }
     private static Product active() {
         return progress == null ? Product.STONE : java.util.Objects.requireNonNull(Product.lookup(progress.productId()));
     }
@@ -74,12 +93,16 @@ public final class NpcFlipper implements ClientModInitializer {
     private static String saleName = "Enchanted Hard Stone";
     private static volatile int reservedRows;
     public static int regularSlots(int configured) {
-        return Math.max(0, Math.min(14, configured) - Math.max(reservedRows, enabled && (progress == null || !progress.atLimit() && enoughRoomForOrder()) ? MAX_ORDERS : 0));
+        // While NPC flipping is on, its rows (one per picked item) always stay reserved. Rows it
+        // already uses are part of the counted orders, so only the missing ones are held back.
+        boolean active = enabled && (progress == null || !progress.atLimit() && enoughRoomForOrder());
+        return Math.max(0, Math.min(14, configured) - (active ? Math.max(0, maxOrders() - reservedRows) : 0));
     }
     public static long budgetReserve(MarketData market) {
         if (!enabled || progress != null && (progress.atLimit() || !enoughRoomForOrder() && reservedRows == 0)) return 0;
         double ratio = 0;
         for (Product p : Product.values()) {
+            if (!allowed(p)) continue;
             var quote = market == null ? null : market.products.get(p.id);
             double bid = p == Product.STONE ? 0.1 : quote == null ? p.value : quote.bestBid;
             if (bid >= p.value && quote != null) continue;
@@ -271,6 +294,7 @@ public final class NpcFlipper implements ClientModInitializer {
 
     private static void begin(Minecraft client) throws IOException {
         // The Bazaar flipper idling on its open order screen does not block us: we take it.
+        if (Trader.workingCycle()) return;
         boolean parked = client.gui.screen() != null && Trader.parkedInOrders();
         if (client.gui.screen() != null && !parked) return;
         if (!acquireGui()) return;
@@ -325,7 +349,7 @@ public final class NpcFlipper implements ClientModInitializer {
         var own = ownNpcOrders(client, orders);
         var buys = own.stream().filter(order -> !order.sellSide).toList();
         return own.stream().anyMatch(order -> isStrandedStone(client, order) || readyToFlip(client, order))
-                || (buys.size() < lastOwnBuys || buys.size() < MAX_ORDERS
+                || (buys.size() < lastOwnBuys || buys.size() < maxOrders()
                         && roomForNpc(orders) && missing(client, buys) != null)
                     && button(client, "Next Page") < 0 && !BazaarDailyLimit.reached() && enoughRoomForOrder();
     }
@@ -644,7 +668,7 @@ public final class NpcFlipper implements ClientModInitializer {
             waitForOrders(client, count);
             return;
         }
-        if (missing == null || full || count >= MAX_ORDERS || button(client, "Next Page") >= 0 || BazaarDailyLimit.reached()
+        if (missing == null || full || count >= maxOrders() || button(client, "Next Page") >= 0 || BazaarDailyLimit.reached()
                 || !enoughRoomForOrder()) {
             waitForOrders(client, count);
             return;
@@ -722,10 +746,10 @@ public final class NpcFlipper implements ClientModInitializer {
         }
         var market = Trader.get() == null ? null : Trader.get().marketSnapshot();
         var ranked = new ArrayList<Product>();
-        ranked.add(Product.STONE);
-        java.util.Arrays.stream(Product.values()).filter(p -> p != Product.STONE && npcHourly(p, market) > 0)
+        if (allowed(Product.STONE)) ranked.add(Product.STONE);
+        java.util.Arrays.stream(Product.values()).filter(p -> p != Product.STONE && allowed(p) && npcHourly(p, market) > 0)
                 .sorted(java.util.Comparator.comparingDouble((Product p) -> npcHourly(p, market)).reversed())
-                .limit(2).forEach(ranked::add);
+                .limit(maxOrders() - ranked.size()).forEach(ranked::add);
         for (Product p : ranked) {
             if (available < (long) p.value * ORDER_SIZE) continue;
             if (priceRetry.getOrDefault(p, 0L) > System.currentTimeMillis()) continue;
@@ -762,7 +786,7 @@ public final class NpcFlipper implements ClientModInitializer {
     }
 
     private static void refillOrder(Minecraft client, int count) throws IOException {
-        if (count >= MAX_ORDERS || progress.replacementTarget() > 0 && count >= progress.replacementTarget()
+        if (count >= maxOrders() || progress.replacementTarget() > 0 && count >= progress.replacementTarget()
                 || button(client, "Next Page") >= 0 || BazaarDailyLimit.reached() || !enoughRoomForOrder()) {
             finishRefill(client, count);
             return;
@@ -945,7 +969,7 @@ public final class NpcFlipper implements ClientModInitializer {
             if (step == Step.BUY_ACK && buyAcknowledged(text)) {
                 ++lastOwnBuys;
                 if (progress.batch() == Batch.REFILL) finishRefill(client, lastOwnBuys);
-                else if (lastOwnBuys >= MAX_ORDERS && !orderChanged) waitForOrders(client, lastOwnBuys);
+                else if (lastOwnBuys >= maxOrders() && !orderChanged) waitForOrders(client, lastOwnBuys);
                 else finish(client, "Buy Order eingestellt", 1_250);
             } else if (step == Step.FLIP_ACK && text.equals("[Bazaar] You are overbidding too much!")) {
                 progress.expectFlipPrice(0);

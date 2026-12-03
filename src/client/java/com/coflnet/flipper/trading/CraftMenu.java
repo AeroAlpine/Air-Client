@@ -106,32 +106,72 @@ final class CraftMenu {
         })),2500)) return craftFailed(recipe, "crafting table materials");
         var table = ScreenUtil.sync(() -> menu("Craft Item"));
         if (table == null) return craftFailed(recipe, "crafting table");
-        for (int i = 0; i < GRID.length; i++) {
-            String spec = recipe.grid()[i];
-            if (spec.isEmpty()) continue;
-            int split = spec.lastIndexOf(':');
-            String item = spec.substring(0,split);
-            int needed = Integer.parseInt(spec.substring(split+1));
-            if (!fillCell(table,GRID[i],item,needed)) {
-                int slotIndex = i;
-                String actual = ScreenUtil.sync(() -> "slot=" + describe(table.getSlot(GRID[slotIndex]).getItem())
-                        + ", cursor=" + describe(table.getCarried()) + ", inventory=" + inventory().getOrDefault(item,0));
-                return craftFailed(recipe, "slot " + GRID[i] + " needs " + needed + "x " + item + " (" + actual + ")");
+        // Hypixel sometimes drops or doubles a grid click. Fill, wait briefly for the output,
+        // then repair whatever cell is off (wrong count, stray item) instead of giving up.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (!clearStrayCells(table, recipe)) return craftFailed(recipe, "stray grid items (" + gridState(table) + ")");
+            for (int i = 0; i < GRID.length; i++) {
+                String spec = recipe.grid()[i];
+                if (spec.isEmpty()) continue;
+                int split = spec.lastIndexOf(':');
+                String item = spec.substring(0,split);
+                int needed = Integer.parseInt(spec.substring(split+1));
+                if (!fillCell(table,GRID[i],item,needed)) {
+                    int slotIndex = i;
+                    String actual = ScreenUtil.sync(() -> "slot=" + describe(table.getSlot(GRID[slotIndex]).getItem())
+                            + ", cursor=" + describe(table.getCarried()) + ", inventory=" + inventory().getOrDefault(item,0));
+                    return craftFailed(recipe, "slot " + GRID[i] + " needs " + needed + "x " + item + " (" + actual + ")");
+                }
             }
+            if (waitFor(() -> Boolean.TRUE.equals(ScreenUtil.sync(() -> {
+                if (menu("Craft Item") != table) return false;
+                if (!table.getCarried().isEmpty()) {
+                    stashCursor(table);
+                    return false;
+                }
+                var out = table.getSlot(23).getItem();
+                if (!id(out).equals(recipe.output()) || out.getCount()!=recipe.count()) return false;
+                click(table,23,0,ContainerInput.QUICK_MOVE);
+                return true;
+            })), attempt == 2 ? 6000 : 2500)) {
+                return waitFor(() -> inventory().getOrDefault(recipe.output(),0)>=initial+recipe.count(),3000)
+                        || craftFailed(recipe, "crafted item receipt");
+            }
+            if (Boolean.TRUE.equals(ScreenUtil.sync(() -> menu("Craft Item") != table))) break;
+            System.out.println("[Craft] " + recipe.name() + ": kein Ergebnis, Grid wird korrigiert (" + gridState(table) + ")");
         }
-        if (!waitFor(() -> Boolean.TRUE.equals(ScreenUtil.sync(() -> {
-            if (menu("Craft Item") != table) return false;
-            if (!table.getCarried().isEmpty()) {
-                stashCursor(table);
-                return false;
+        return craftFailed(recipe, "recipe output (" + gridState(table) + ")");
+    }
+
+    /** Shift-clicks items out of cells the recipe leaves empty or that hold another item. */
+    private boolean clearStrayCells(ChestMenu table, CraftPlanner.Recipe recipe) {
+        for (int i = 0; i < GRID.length; i++) {
+            int slot = GRID[i];
+            String spec = recipe.grid()[i];
+            String want = spec.isEmpty() ? "" : spec.substring(0, spec.lastIndexOf(':'));
+            Boolean stray = ScreenUtil.sync(() -> {
+                if (menu("Craft Item") != table) return null;
+                var stack = table.getSlot(slot).getItem();
+                if (stack.isEmpty() || id(stack).equals(want)) return false;
+                click(table, slot, 0, ContainerInput.QUICK_MOVE);
+                return true;
+            });
+            if (stray == null) return false;
+            if (stray && !waitFor(() -> Boolean.TRUE.equals(ScreenUtil.sync(() -> menu("Craft Item") == table
+                    && table.getSlot(slot).getItem().isEmpty())), 1500)) return false;
+        }
+        return true;
+    }
+
+    private String gridState(ChestMenu table) {
+        return String.valueOf(ScreenUtil.sync(() -> {
+            var sb = new StringBuilder();
+            for (int slot : GRID) {
+                var stack = table.getSlot(slot).getItem();
+                sb.append(slot).append('=').append(stack.isEmpty() ? "-" : stack.getCount() + "x" + id(stack)).append(' ');
             }
-            var out = table.getSlot(23).getItem();
-            if (!id(out).equals(recipe.output()) || out.getCount()!=recipe.count()) return false;
-            click(table,23,0,ContainerInput.QUICK_MOVE);
-            return true;
-        })),3000)) return craftFailed(recipe, "recipe output");
-        return waitFor(() -> inventory().getOrDefault(recipe.output(),0)>=initial+recipe.count(),3000)
-                || craftFailed(recipe, "crafted item receipt");
+            return sb.append("out=").append(describe(table.getSlot(23).getItem())).toString();
+        }));
     }
 
     private static final int GRID_CLICK_BURST = 8;
@@ -187,7 +227,8 @@ final class CraftMenu {
     }
 
     static boolean canPlaceExactStack(boolean alreadyTried, int inSlot, int remaining, int carried) {
-        return !alreadyTried && inSlot == 0 && carried > 1 && carried == remaining;
+        // A whole cursor stack that fits goes in with one left click, not one right click per item.
+        return !alreadyTried && inSlot == 0 && carried > 1 && carried <= remaining;
     }
 
     /** Puts what the cursor carries into a matching or empty inventory slot. */
@@ -222,14 +263,20 @@ final class CraftMenu {
         if (!cursor.isEmpty() && !id(cursor).equals(item)) return stashCursor(table);
         int left = needed - cell.getCount();
         int carrying = cursor.getCount();
-        if (left < 0) return null;
+        if (left < 0) {
+            // Too many in the cell (two right clicks crossed a server update): take the whole
+            // cell back on the cursor and place the exact amount again.
+            if (carrying != 0) return stashCursor(table);
+            click(table,dest,0,ContainerInput.PICKUP);
+            return new GridMove(dest,0,cell.getCount());
+        }
         if (left == 0) {
             if (carrying == 0) return new GridMove(-1,0,0);
             return stashCursor(table);
         }
         if (canPlaceExactStack(!canPlaceWhole,cell.getCount(),left,carrying)) {
             click(table,dest,0,ContainerInput.PICKUP);
-            return new GridMove(dest,needed,0,false,0,true);
+            return new GridMove(dest,carrying,0,false,0,true);
         }
         if (carrying > 0) {
             int before = cell.getCount();

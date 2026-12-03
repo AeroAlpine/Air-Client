@@ -510,9 +510,15 @@ final class SkyblockModules {
 
     private static void npcFlipperSettings(Builder builder) {
         builder.group("NPC Flipping")
-                .toggle("NPC Flipping", "Reserve three slots for Hard Stone and the two most profitable rough gems.",
+                .toggle("NPC Flipping", "Buys the picked items below (Hard Stone, rough gems) and sells them to the NPC.",
                         com.coflnet.ahflipper.NpcFlipper::isEnabled, com.coflnet.ahflipper.NpcFlipper::toggle)
                 .info("Status", "Current action.", com.coflnet.ahflipper.NpcFlipper::status, () -> 0xFFD0D0D0)
+                .picker("NPC items", "Click the items the NPC flipper may buy (one order row each, three at most). "
+                                + "Fewer items = more Bazaar rows for the normal flipper.",
+                        () -> com.coflnet.ahflipper.NpcFlipper.productNames().stream().map(n -> new Option(n, "")).toList(),
+                        com.coflnet.ahflipper.NpcFlipper::selectedNames,
+                        FlipperMod.CONFIG::addNpcItem, FlipperMod.CONFIG::removeNpcItem, FlipperMod.CONFIG::save,
+                        "Pick NPC items")
                 .slider("NPC market share", "Estimated share of weekly instant sells used to rank gems.", 5, 100, 5, "%",
                         () -> FlipperMod.CONFIG.npcVolumeSharePercent, v -> { FlipperMod.CONFIG.npcVolumeSharePercent=v; FlipperMod.CONFIG.save(); })
                 .info("NPC sales today", "Confirmed NPC sales. Resets at 02:00 Europe/Berlin.",
@@ -537,14 +543,30 @@ final class SkyblockModules {
                             () -> fc.craftFlipping, () -> { fc.craftFlipping=!fc.craftFlipping; fc.save(); })
                     .toggle("Auction House crafts", "Allow manual crafts with a free auction slot and at least 2M net.",
                             () -> fc.craftAuction, () -> { fc.craftAuction=!fc.craftAuction; fc.save(); })
-                    .slider("Minimum coins/hour", "Net hourly return including fills, crafting and sale.",10,100,1,"M",
+                    .slider("Craft vs normal weight", "How strongly crafts compete with normal flips for rows and coins. "
+                                    + "1 = equal, higher = more crafts, lower = fewer crafts.",0.2,4,0.1,"x",
+                            () -> fc.craftWeight,v -> {fc.craftWeight=v; fc.save();})
+                    .slider("Minimum coins/hour", "Net hourly return including fills, crafting and sale.",0,100,0.5,"M",
                             () -> fc.craftMinHourlyMillions,v -> {fc.craftMinHourlyMillions=v; fc.save();})
-                    .slider("Minimum return", "Net profit divided by ingredient cost.",10,100,1,"%",
+                    .slider("Minimum return", "Net profit divided by ingredient cost.",0,100,1,"%",
                             () -> fc.craftMinRoiPercent,v -> {fc.craftMinRoiPercent=v; fc.save();})
+                    .slider("Minimum profit", "Net profit per Bazaar craft after tax.",0,20,0.1,"M",
+                            () -> fc.craftMinProfitMillions,v -> {fc.craftMinProfitMillions=v; fc.save();})
+                    .slider("Minimum AH profit", "Net profit per Auction House craft after fees.",0,50,0.5,"M",
+                            () -> fc.craftAuctionMinProfitMillions,v -> {fc.craftAuctionMinProfitMillions=v; fc.save();})
                     .slider("Max craft investment", "Maximum ingredient cost per craft batch, including instant-buy fees.",1,500,1,"M",
                             () -> fc.craftMaxInvestmentMillions,v -> {fc.craftMaxInvestmentMillions=v; fc.save();})
-                    .slider("Instant buy premium", "Maximum part of buy-order profit spent to save slots.",0,30,1,"%",
-                            () -> fc.craftInstaPremiumPercent,v -> {fc.craftInstaPremiumPercent=v; fc.save();})
+                    .slider("Instant buy up to", "Ingredients are bought instantly while that costs less than this share of the craft's profit.",0,30,1,"%",
+                            () -> fc.craftInstaMaxLossPercent,v -> {fc.craftInstaMaxLossPercent=v; fc.save();})
+                    .slider("Max craft time", "Longest craft cycle accepted: ingredient fills, crafting and sale.",0.25,12,0.25,"h",
+                            () -> fc.craftMaxHours,v -> {fc.craftMaxHours=v; fc.save();})
+                    .picker("Blocked recipes", "Never crafted again (an ingredient can't be bought, or the recipe is locked). "
+                                    + "Click one to allow it again.", null,
+                            () -> fc.craftBlockedRecipes == null ? List.of() : fc.craftBlockedRecipes.stream()
+                                    .map(com.coflnet.flipper.data.ItemNames::displayName).toList(),
+                            null, fc::unblockCraftRecipe, fc::save, "")
+                    .slider("Crafts at once", "Crafts running at the same time. Order rows are kept free for them.",1,5,1,"",
+                            () -> fc.craftParallel,v -> {fc.craftParallel=(int)Math.round(v); fc.save();})
                     .slider("Ender chest page", "Page for newly planned crafts. Existing batches retain their page.",1,9,1,"",
                             () -> fc.craftStoragePage,v -> {fc.craftStoragePage=(int)Math.round(v); fc.save();})
                     .info("Active recipes","Estimated net hourly profit per recipe.",com.coflnet.flipper.trading.Trader::craftPlans,()->0xFFD0D0D0)

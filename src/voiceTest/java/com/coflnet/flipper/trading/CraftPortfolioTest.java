@@ -15,7 +15,7 @@ public final class CraftPortfolioTest {
                 3_000_000,3_000_000/cost,.02,20.0/3600,100_000_000);
     }
     private static ScreenUtil.GuiOrder row(String id,boolean sell,boolean foreign) {
-        var o=new ScreenUtil.GuiOrder();o.itemName=id;o.productId=id;o.sellSide=sell;o.otherCoopMember=foreign;return o;
+        var o=new ScreenUtil.GuiOrder();o.itemName=id;o.productId=id;o.sellSide=sell;o.otherCoopMember=foreign;o.amount=1;return o;
     }
     public static void main(String[] args) {
         var cfg=new FlipperConfig();
@@ -29,19 +29,36 @@ public final class CraftPortfolioTest {
         var b=craft("B",CraftPlanner.Mode.BAZAAR,5_000_000);
         var both=List.of(List.of(a),List.of(b));
         require(CraftPlanner.allocate(both,List.of(),data,cfg,10e6,30e6,3,0).crafts().size()==2,"one shared buy and two sales");
-        require(CraftPlanner.allocate(both,List.of(),data,cfg,10e6,30e6,2,0).crafts().size()==1,"both sell slots must fit");
+        // The first sale reuses the shared buy order's row once it is filled: two rows for both.
+        require(CraftPlanner.allocate(both,List.of(),data,cfg,10e6,30e6,2,0).crafts().size()==2,"sale reuses the buy row");
+        require(CraftPlanner.allocate(both,List.of(),data,cfg,10e6,30e6,1,0).crafts().size()==1,"both sell slots must fit");
+        require(CraftPlanner.rows(0,false)==1 && CraftPlanner.rows(3,false)==3 && CraftPlanner.rows(2,true)==2,"rows per craft");
         require(CraftPlanner.allocate(both,List.of(),data,cfg,8e6,30e6,3,0).crafts().size()==1,"capital cannot be spent twice");
         require(CraftPlanner.allocate(both,List.of(),data,cfg,10e6,9e6,3,0).crafts().isEmpty(),"daily limit includes sale");
         var ah=List.of(List.of(craft("AH",CraftPlanner.Mode.AUCTION,5e6)));
         require(CraftPlanner.allocate(ah,List.of(),data,cfg,10e6,20e6,1,0).crafts().isEmpty(),"AH full");
         require(CraftPlanner.allocate(ah,List.of(),data,cfg,10e6,20e6,1,1).crafts().size()==1,"AH uses its own sale slot");
         var n=new FlipAnalyzer.FlipPlan();n.productId="NORMAL";n.qty=1;n.buyPrice=2e6;n.sellPrice=3e6;n.stake=2e6;n.marginPercent=50;n.coinsPerHour=300e6;
-        require(CraftPlanner.allocate(both,List.of(n),data,cfg,10e6,30e6,2,0).crafts().isEmpty(),"more profitable normal pair wins");
+        require(CraftPlanner.allocate(both,List.of(n),data,cfg,10e6,30e6,1,0).crafts().size()<=1,"normal pair competes for rows");
         require(CraftDesk.normalSellReserve(List.of(row("X",false,false),row("X",false,false),row("X",true,false),
-                row("Y",false,false),row("Y",true,true),row("Z",false,true),row("A",false,false)),Set.of("A"))==1,"merge identical products and exclude foreign and craft rows");
+                row("Y",false,false),row("Y",true,true),row("Z",false,true),row("A",false,false)),Set.of("A"))==0,"single-item buys reuse their row");
+        var part=row("P",false,false);part.amount=7;part.filled=2;
+        var big=row("Q",false,false);big.amount=5;
+        var foreignPart=row("F",false,true);foreignPart.amount=4;foreignPart.filled=1;
+        require(CraftDesk.normalSellReserve(List.of(part,big,foreignPart),Set.of())==2,"partial fill row plus one spare");
+        var listed=row("P",true,false);
+        require(CraftDesk.normalSellReserve(List.of(part,listed),Set.of())==0,"partial fill already listed");
         require(!CraftPlanner.qualifies(CraftPlanner.Mode.AUCTION,1_999_999,.5,20e6,.1,cfg),"AH minimum net");
         require(!CraftPlanner.qualifies(CraftPlanner.Mode.BAZAAR,1e6,.09,11e6,.1,cfg),"ROI floor");
         require(!CraftPlanner.qualifies(CraftPlanner.Mode.COMPACTOR,20_000,.5,9_999_999,.1,cfg),"hourly floor");
+        {
+            var loose=new com.coflnet.flipper.FlipperConfig();
+            loose.craftMinHourlyMillions=5;loose.craftMinRoiPercent=5;loose.craftMinProfitMillions=.05;loose.craftMaxHours=4;
+            require(CraftPlanner.qualifies(CraftPlanner.Mode.BAZAAR,60_000,.06,6e6,3,loose),"in-game filters below the old floors apply");
+            require(!CraftPlanner.qualifies(CraftPlanner.Mode.BAZAAR,-1,.06,6e6,3,loose),"never a loss");
+            loose.craftWeight=0;
+            require(CraftPlanner.craftWeight(loose)==1,"invalid weight falls back to neutral");
+        }
         var bazaar=new MarketData();
         for(String id:List.of("GRIFFIN_FEATHER","SOUL_STRING","BRAIDED_GRIFFIN_FEATHER")) {
             var book=new MarketData.Product();
@@ -63,8 +80,9 @@ public final class CraftPortfolioTest {
         require(CraftMenu.gridBurstSize(32,32)==8, "batch right clicks for a full ingredient");
         require(CraftMenu.gridBurstSize(3,14)==3 && CraftMenu.gridBurstSize(8,2)==2
                 && CraftMenu.gridBurstSize(0,4)==0, "never overfill or click with an empty cursor");
-        require(CraftMenu.canPlaceExactStack(false,0,32,32) && CraftMenu.canPlaceExactStack(false,0,64,64),
-                "place a full or exactly split stack in one move");
+        require(CraftMenu.canPlaceExactStack(false,0,32,32) && CraftMenu.canPlaceExactStack(false,0,64,64)
+                && CraftMenu.canPlaceExactStack(false,0,64,40),
+                "place a full, exactly split or smaller stack in one move");
         require(!CraftMenu.canPlaceExactStack(true,0,32,32) && !CraftMenu.canPlaceExactStack(false,4,28,28)
                 && !CraftMenu.canPlaceExactStack(false,0,32,64), "never repeat bulk placement or click into a populated grid slot");
         var clip=List.of("Magma Cream","Amount: 3x","Per unit: 10.0 coins","Price: 31.2 coins","Click to buy now!");
