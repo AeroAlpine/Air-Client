@@ -1,9 +1,12 @@
 package com.coflnet.mixin;
 
+import com.coflnet.interactions.PathfinderCapture;
 import com.coflnet.failsafe.Failsafe;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundBlockEventPacket;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket;
@@ -123,8 +126,19 @@ public class FailsafePacketMixin {
         }
     }
 
+    @Inject(method = "handleBlockEvent", at = @At("HEAD"))
+    private void cofl$captureNote(ClientboundBlockEventPacket packet, CallbackInfo ci) {
+        PathfinderCapture.noteEvent(Minecraft.getInstance(), packet);
+    }
+
+    @Inject(method = "handleParticleEvent", at = @At("HEAD"))
+    private void cofl$captureMarkerParticle(ClientboundLevelParticlesPacket packet, CallbackInfo ci) {
+        PathfinderCapture.particleEvent(Minecraft.getInstance(), packet);
+    }
+
     @Inject(method = "handleBlockUpdate", at = @At("HEAD"))
     private void failsafe$block(ClientboundBlockUpdatePacket packet, CallbackInfo ci) {
+        PathfinderCapture.blockChange(Minecraft.getInstance(), packet.getPos(), packet.getBlockState());
         if (!failsafe$ready()) return;
         var level = Minecraft.getInstance().level;
         try {
@@ -135,6 +149,7 @@ public class FailsafePacketMixin {
 
     @Inject(method = "handleChunkBlocksUpdate", at = @At("HEAD"))
     private void failsafe$blocks(ClientboundSectionBlocksUpdatePacket packet, CallbackInfo ci) {
+        PathfinderCapture.blockChanges(Minecraft.getInstance(), packet);
         if (!failsafe$ready()) return;
         var level = Minecraft.getInstance().level;
         try {

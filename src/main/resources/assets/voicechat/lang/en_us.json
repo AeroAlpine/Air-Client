@@ -11,6 +11,8 @@
   "key.voicechat.combat": "Combat on/off",
   "key.category.voicechat.air_map": "Air Client 3D Map",
   "key.voicechat.air_map": "Record 3D Air Map",
+  "key.category.voicechat.pathfinder_capture": "Air Client Pathfinder Recording",
+  "key.voicechat.pathfinder_capture": "Start/stop Pathfinder recording",
   "key.voicechat.interaction_logger": "Interaction Logger start/stop",
   "key.voicechat.commission_bot": "Commission Bot start/stop",
   "key.category.voicechat.client": "PingPlus Client",

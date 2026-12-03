@@ -26,6 +26,11 @@ public final class BazaarPanel extends FlipperPanel {
 
     @Override protected List<Row> buildRows() {
         List<Row> rows = new ArrayList<>();
+        var settings=FlipperMod.CONFIG;
+        String main=(settings.normalFlipping?"Normal  ":"")+(settings.craftFlipping?"Craft  ":"")
+                +(settings.compactorFlipping?"Compactor  ":"")+(settings.npcFlipping?"NPC":"");
+        rows.add(new Row("EMERALD",main.isBlank()?"All modules off":main.strip(),Trader.craftStatus(),
+                "",settings.craftFlipping && settings.craftAuction?"AH crafts on":"",GlassStyle.STATUS,0));
         for (Trader.OrderView order : Trader.ordersView()) {
             if (rows.size() >= 3 || rows.size() >= rowLimit()) {
                 break;

@@ -1,5 +1,6 @@
 package com.coflnet.mixin;
 
+import com.coflnet.interactions.PathfinderCapture;
 import com.coflnet.pathing.PathPacketTrace;
 import io.netty.channel.ChannelFutureListener;
 import net.minecraft.network.Connection;
@@ -13,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class PathMovementPacketsMixin {
     @Inject(method = "send(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;Z)V", at = @At("HEAD"))
     private void cofl$traceMovement(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
+        PathfinderCapture.outgoing((Connection) (Object) this, packet);
         PathPacketTrace.outgoing((Connection) (Object) this, packet);
     }
 }

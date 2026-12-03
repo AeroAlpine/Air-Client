@@ -16,7 +16,68 @@ import java.util.Map;
 public class FlipperConfig {
     public double taxPercent = 1.25;
     public boolean npcFlipping;
+    public volatile boolean normalFlipping = true;
+    public volatile boolean craftFlipping = true;
+    public volatile boolean craftAuction = true;
+    public volatile boolean compactorFlipping;
+    public double craftMinHourlyMillions = 10;
+    public double craftMinRoiPercent = 10;
+    public volatile double craftMaxInvestmentMillions = 50;
+    public double craftInstaPremiumPercent = 15;
+    /**
+     * Craft materials are bought instantly instead of by buy order as long as the extra cost of
+     * all instant buys of a craft stays below this share of its profit.
+     */
+    public double craftInstaMaxLossPercent = 10;
+    /**
+     * Recipes the craft flipper never tries again: an ingredient could not be bought on the
+     * Bazaar, or the recipe is locked for this player. Product ids.
+     */
+    public List<String> craftBlockedRecipes = new ArrayList<>();
+    /** Longest craft cycle (ingredient fills + crafting + sale) the planner accepts, in hours. */
+    public double craftMaxHours = 2;
+    /** Minimum net profit per Bazaar craft, in millions. */
+    public double craftMinProfitMillions = 0.1;
+    /** Minimum net profit per Auction House craft, in millions. */
+    public double craftAuctionMinProfitMillions = 2;
+    /**
+     * Weight of craft flips against normal flips when both compete for rows and coins:
+     * 1 = equal, above 1 = more crafts, below 1 = fewer.
+     */
+    public double craftWeight = 1;
+
+    public synchronized boolean craftRecipeBlocked(String id) {
+        return craftBlockedRecipes != null && id != null && craftBlockedRecipes.contains(id);
+    }
+
+    public synchronized boolean blockCraftRecipe(String id) {
+        if (id == null) return false;
+        if (craftBlockedRecipes == null) craftBlockedRecipes = new ArrayList<>();
+        if (craftBlockedRecipes.contains(id)) return false;
+        craftBlockedRecipes.add(id);
+        save();
+        return true;
+    }
+
+    public synchronized boolean unblockCraftRecipe(String value) {
+        if (craftBlockedRecipes == null || value == null) return false;
+        String typed = value.trim();
+        return craftBlockedRecipes.removeIf(id -> id.equalsIgnoreCase(typed)
+                || com.coflnet.flipper.data.ItemNames.displayName(id).equalsIgnoreCase(typed));
+    }
+
+    /** Crafts the flipper may run at the same time; order rows are kept free for them. */
+    public int craftParallel = 3;
+    public int craftStoragePage = 1;
+    public double npcVolumeSharePercent = 60;
+    /** Items the NPC flipper may place new orders for (names). Null = all of them. */
+    public List<String> npcItems;
     public int maxOrders = 14;
+    /**
+     * Whether Hypixel counts co-op members' orders toward our order limit. Null until the
+     * flipper learned it (limit message below the limit, or more rows than the limit).
+     */
+    public Boolean coopOrdersCount;
     public long reserveCoins = 1_000_000L;
     public double minMarginPercent = 0.5;
     public double maxMarginPercent = 25.0;
@@ -167,6 +228,23 @@ public class FlipperConfig {
         return true;
     }
 
+    public synchronized boolean addNpcItem(String value) {
+        if (value == null || value.isBlank()) return false;
+        String typed = value.trim().toLowerCase(java.util.Locale.ROOT);
+        String name = com.coflnet.ahflipper.NpcFlipper.productNames().stream()
+                .filter(n -> n.toLowerCase(java.util.Locale.ROOT).contains(typed)).findFirst().orElse(null);
+        if (name == null) return false;
+        if (npcItems == null) npcItems = new ArrayList<>();
+        if (npcItems.stream().anyMatch(name::equalsIgnoreCase)) return false;
+        return npcItems.add(name);
+    }
+
+    public synchronized boolean removeNpcItem(String value) {
+        if (value == null) return false;
+        if (npcItems == null) npcItems = new ArrayList<>(com.coflnet.ahflipper.NpcFlipper.productNames());
+        return npcItems.removeIf(value.trim()::equalsIgnoreCase);
+    }
+
     public boolean removeOnlyItem(String value) {
         if (onlyItems == null || value == null) {
             return false;
@@ -272,6 +350,10 @@ public class FlipperConfig {
         FlipperConfig defaults = new FlipperConfig();
         defaults.configVersion = CURRENT_CONFIG_VERSION;
         return defaults;
+    }
+
+    public boolean fitsCraftInvestment(double cost) {
+        return Double.isFinite(cost) && cost >= 0 && cost <= craftMaxInvestmentMillions * 1_000_000;
     }
 
     public void save() {

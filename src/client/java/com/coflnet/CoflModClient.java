@@ -224,6 +224,7 @@ public class CoflModClient implements ClientModInitializer {
         ensureTextTunnelsConfig();
         com.coflnet.flipper.FlipperMod.init();
         com.coflnet.ahflipper.AhFlipperMod.init();
+        com.coflnet.collections.CollectionTracker.init();
         com.coflnet.lowballing.LowballingMod.init();
         com.coflnet.experiments.AutoExperimentTable.init();
         com.coflnet.utils.SkyblockLocation.init();

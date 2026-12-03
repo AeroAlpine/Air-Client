@@ -157,6 +157,8 @@ final class NpcFlipProgress {
         save();
     }
 
+    boolean noFlipSubmitted() { return flipUnitPrice != null && flipUnitPrice == 0; }
+
     boolean matchesFlipOffer(double price, long quantity) {
         // Older ledgers used a one-coin listing and did not store its price.
         double expectedPrice = flipUnitPrice == null ? 1.0 : flipUnitPrice;

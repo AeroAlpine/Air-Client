@@ -29,6 +29,40 @@ public final class BazaarLimits {
     private BazaarLimits() {
     }
 
+    /**
+     * Orders that use up our own order slots: co-op members' rows only once Hypixel showed
+     * that they count (see {@link #learnCoopCount}).
+     */
+    public static int countedOrders(List<ScreenUtil.GuiOrder> rows) {
+        if (rows == null) return 0;
+        if (Boolean.TRUE.equals(com.coflnet.flipper.FlipperMod.CONFIG.coopOrdersCount)) return rows.size();
+        int own = 0;
+        for (ScreenUtil.GuiOrder row : rows) if (!row.otherCoopMember) own++;
+        return own;
+    }
+
+    /**
+     * Learns from the order book and from Hypixel's limit message whether co-op orders count:
+     * more rows than the limit means they do not; the limit message while our own rows are
+     * clearly below it means they do.
+     */
+    static void learnCoopCount(FlipperConfig cfg, List<ScreenUtil.GuiOrder> rows, int extraOwn, boolean limitMessage) {
+        if (rows == null) return;
+        int coop = 0;
+        for (ScreenUtil.GuiOrder row : rows) if (row.otherCoopMember) coop++;
+        if (coop == 0) return;
+        int own = rows.size() - coop + extraOwn;
+        Boolean learned = null;
+        if (rows.size() + extraOwn > 14) learned = false;
+        else if (limitMessage && own < Math.min(14, cfg.maxOrders) - 1) learned = true;
+        if (learned != null && !learned.equals(cfg.coopOrdersCount)) {
+            cfg.coopOrdersCount = learned;
+            cfg.save();
+            System.out.println("[Flipper] Gelernt: Coop-Orders zählen " + (learned ? "" : "NICHT ")
+                    + "zum eigenen Order-Limit (eigene=" + own + ", coop=" + coop + ")");
+        }
+    }
+
     /** Every Bazaar chat event; counts the sell offers of this session. */
     static synchronized void onEvent(BazaarChatEvent event) {
         if (event == null || event.price <= 0) {

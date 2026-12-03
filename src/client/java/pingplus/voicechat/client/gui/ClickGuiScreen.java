@@ -946,10 +946,41 @@ public final class  ClickGuiScreen extends Screen {
             for (String protectedName : protectedPlayers) blockedItemRow(skyblock,protectedName,"Bid-Macro",
                     AhFlipperMod.CONFIG::removeDontOutbid,()->AhFlipperMod.CONFIG.save());
         });
+        actionButton(skyblock,"Collection Tracker",()->com.coflnet.collections.CollectionTracker.show(
+                net.minecraft.client.Minecraft.getInstance(),""));
+        actionButton(skyblock,"Update Collections",()->com.coflnet.collections.CollectionTracker.update(
+                net.minecraft.client.Minecraft.getInstance()));
         toggle(skyblock,"Bazaar Flipper",FlipperMod::isRunning,FlipperMod::toggle);
         options(skyblock,"Bazaar Flipper Settings",()-> {
             sessionOptions(skyblock,com.coflnet.session.BotSessions.Bot.BAZAAR);
             com.coflnet.flipper.FlipperConfig fc=FlipperMod.CONFIG;
+            toggle(skyblock,"Normal Bazaar",()->fc.normalFlipping,()->{fc.normalFlipping=!fc.normalFlipping;fc.save();});
+            toggle(skyblock,"Manual craft",()->fc.craftFlipping,()->{fc.craftFlipping=!fc.craftFlipping;fc.save();});
+            toggle(skyblock,"AH crafts",()->fc.craftAuction,()->{fc.craftAuction=!fc.craftAuction;fc.save();});
+            toggle(skyblock,"Compactor flips",()->fc.compactorFlipping,()->{fc.compactorFlipping=!fc.compactorFlipping;fc.save();});
+            toggle(skyblock,"NPC flips",NpcFlipper::isEnabled,NpcFlipper::toggle);
+            add(skyblock,new CombatSlider(panelWidth-20,"Craft vs normal weight",0.2,4,0.1,
+                    ()->fc.craftWeight,v->{fc.craftWeight=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Craft min coins/h (M)",0,100,0.5,
+                    ()->fc.craftMinHourlyMillions,v->{fc.craftMinHourlyMillions=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Craft return (%)",0,100,1,
+                    ()->fc.craftMinRoiPercent,v->{fc.craftMinRoiPercent=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Craft min profit (M)",0,20,0.1,
+                    ()->fc.craftMinProfitMillions,v->{fc.craftMinProfitMillions=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"AH craft min profit (M)",0,50,0.5,
+                    ()->fc.craftAuctionMinProfitMillions,v->{fc.craftAuctionMinProfitMillions=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Max craft time (h)",0.25,12,0.25,
+                    ()->fc.craftMaxHours,v->{fc.craftMaxHours=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Max craft investment (M)",1,500,1,
+                    ()->fc.craftMaxInvestmentMillions,v->{fc.craftMaxInvestmentMillions=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Instant buy up to (%)",0,30,1,
+                    ()->fc.craftInstaMaxLossPercent,v->{fc.craftInstaMaxLossPercent=v;fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Crafts at once",1,5,1,
+                    ()->fc.craftParallel,v->{fc.craftParallel=(int)Math.round(v);fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"Ender chest page",1,9,1,
+                    ()->fc.craftStoragePage,v->{fc.craftStoragePage=(int)Math.round(v);fc.save();}),26);
+            add(skyblock,new CombatSlider(panelWidth-20,"NPC share (%)",5,100,5,
+                    ()->fc.npcVolumeSharePercent,v->{fc.npcVolumeSharePercent=v;fc.save();}),26);
             add(skyblock,new CombatSlider(panelWidth-20,"Max/session (M)",0,1000,5,
                     ()->fc.maxCoinsPerSessionMillions,v->{fc.maxCoinsPerSessionMillions=v;fc.save();}),26);
             if(fc.maxCoinsPerSessionMillions>0) optionLabel(skyblock,"Offers: "

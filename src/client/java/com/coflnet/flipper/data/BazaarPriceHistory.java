@@ -44,6 +44,65 @@ public class BazaarPriceHistory {
         }
     }
 
+    public static Snapshot cached(String tag) {
+        Cached entry = tag == null ? null : CACHE.get(tag.toUpperCase(java.util.Locale.ROOT));
+        return entry != null && System.currentTimeMillis() - entry.at < CACHE_MS ? entry.snapshot : null;
+    }
+
+    /** At most this many history requests run at the same time. */
+    private static final int PREFETCH_THREADS = 4;
+    private static final java.util.concurrent.ExecutorService PREFETCH =
+            java.util.concurrent.Executors.newFixedThreadPool(PREFETCH_THREADS, work -> {
+                Thread thread = new Thread(work, "bazaar-history");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private static final java.util.Set<String> PENDING = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The cached history, never blocking. Unknown (or expired) items are fetched in the background
+     * and show up in a later call; a failed lookup is retried after {@link #FAIL_CACHE_MS}.
+     */
+    public static Snapshot cachedOrPrefetch(String tag) {
+        if (tag == null || tag.isBlank()) {
+            return null;
+        }
+        String key = tag.toUpperCase(java.util.Locale.ROOT);
+        Cached entry = CACHE.get(key);
+        long now = System.currentTimeMillis();
+        if (entry != null) {
+            long ttl = entry.snapshot == null ? FAIL_CACHE_MS : CACHE_MS;
+            if (now - entry.at < ttl) {
+                return entry.snapshot;
+            }
+        }
+        if (PENDING.add(key)) {
+            try {
+                PREFETCH.execute(() -> {
+                    try {
+                        CACHE.put(key, new Cached(fetch(key), System.currentTimeMillis()));
+                    } finally {
+                        PENDING.remove(key);
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                PENDING.remove(key);
+            }
+        }
+        // An expired entry is still better than nothing while the new one loads.
+        return entry != null && entry.snapshot != null && now - entry.at < 2 * CACHE_MS ? entry.snapshot : null;
+    }
+
+    /** History requests that are still running. */
+    public static int pendingCount() {
+        return PENDING.size();
+    }
+
+    /** For offline tests: put a snapshot into the cache. */
+    public static void putForTest(String tag, Snapshot snapshot) {
+        CACHE.put(tag.toUpperCase(java.util.Locale.ROOT), new Cached(snapshot, System.currentTimeMillis()));
+    }
+
     public static Snapshot lookup(String tag) {
         if (tag == null || tag.isBlank()) {
             return null;

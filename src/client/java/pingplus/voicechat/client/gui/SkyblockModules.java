@@ -7,6 +7,7 @@ import com.coflnet.ahflipper.AhFireSaleSkinTracker;
 import com.coflnet.ahflipper.AhFlipperMod;
 import com.coflnet.ahflipper.AhInvestmentScreen;
 import com.coflnet.ahflipper.AhInvestmentTracker;
+import com.coflnet.collections.CollectionTracker;
 import com.coflnet.flipper.FlipperConfig;
 import com.coflnet.flipper.FlipperMod;
 import com.coflnet.lowballing.LowballingMod;
@@ -203,7 +204,7 @@ final class SkyblockModules {
     static final List<Module> MODULES = List.of(
             experimentTable(), visuals(), itemValue(), panelStyle(),
             combat(),
-            auctionFlipper(), autoBid(), bazaarFlipper(), lowballing(), investments(), bazaarFlips(), fireSale(),
+            auctionFlipper(), autoBid(), bazaarFlipper(), collectionTracker(), lowballing(), investments(), bazaarFlips(), fireSale(),
             commissionBot(), commissions(), oreHelper(), dwarvenAlerts(), dwarvenOverview(),
             pathfinder(), failsafe(), slayer(), interactionLogger());
 
@@ -362,6 +363,17 @@ final class SkyblockModules {
 
     // ---------------------------------------------------------------- Trading
 
+    private static Module collectionTracker() {
+        return new Module("collections", "Collection Tracker",
+                "Saves the active profile's collection levels from the SkyBlock menu.",
+                Section.TRADING, () -> new ItemStack(Items.PAINTING), null, null, b ->
+                b.group("Collections")
+                        .info("Saved collections", "Use /aircollections <name> to look up an entry.",
+                                () -> CollectionTracker.summary(Minecraft.getInstance()), () -> 0xFFD0D0D0)
+                        .action("Update Collections", "Open each category once to save its values.", "Open",
+                                () -> CollectionTracker.update(Minecraft.getInstance())));
+    }
+
     private static Module auctionFlipper() {
         var c = AhFlipperMod.CONFIG;
         return new Module("ah", "Auction Flipper",
@@ -498,9 +510,17 @@ final class SkyblockModules {
 
     private static void npcFlipperSettings(Builder builder) {
         builder.group("NPC Flipping")
-                .toggle("NPC Flipping", "Reserve four orders for Hard Stone, Amethyst, Peridot and Sapphire.",
+                .toggle("NPC Flipping", "Buys the picked items below (Hard Stone, rough gems) and sells them to the NPC.",
                         com.coflnet.ahflipper.NpcFlipper::isEnabled, com.coflnet.ahflipper.NpcFlipper::toggle)
                 .info("Status", "Current action.", com.coflnet.ahflipper.NpcFlipper::status, () -> 0xFFD0D0D0)
+                .picker("NPC items", "Click the items the NPC flipper may buy (one order row each, three at most). "
+                                + "Fewer items = more Bazaar rows for the normal flipper.",
+                        () -> com.coflnet.ahflipper.NpcFlipper.productNames().stream().map(n -> new Option(n, "")).toList(),
+                        com.coflnet.ahflipper.NpcFlipper::selectedNames,
+                        FlipperMod.CONFIG::addNpcItem, FlipperMod.CONFIG::removeNpcItem, FlipperMod.CONFIG::save,
+                        "Pick NPC items")
+                .slider("NPC market share", "Estimated share of weekly instant sells used to rank gems.", 5, 100, 5, "%",
+                        () -> FlipperMod.CONFIG.npcVolumeSharePercent, v -> { FlipperMod.CONFIG.npcVolumeSharePercent=v; FlipperMod.CONFIG.save(); })
                 .info("NPC sales today", "Confirmed NPC sales. Resets at 02:00 Europe/Berlin.",
                         com.coflnet.ahflipper.NpcFlipper::dailyUsage, () -> 0xFFD0D0D0);
     }
@@ -515,6 +535,45 @@ final class SkyblockModules {
                 "Places buy orders and sells with sell offers, always 0.1 better than the best price.",
                 Section.TRADING, () -> new ItemStack(Items.EMERALD),
                 FlipperMod::isRunning, FlipperMod::toggle, b -> {
+            b.group("Normal flips")
+                    .toggle("Normal Bazaar", "Manage ordinary Bazaar orders. Reserve one sell slot per open buy product.",
+                            () -> fc.normalFlipping, () -> { fc.normalFlipping=!fc.normalFlipping; changed.run(); });
+            b.group("Manual crafting")
+                    .toggle("Manual craft", "Buy ingredients, craft at the crafting table and sell the output.",
+                            () -> fc.craftFlipping, () -> { fc.craftFlipping=!fc.craftFlipping; fc.save(); })
+                    .toggle("Auction House crafts", "Allow manual crafts with a free auction slot and at least 2M net.",
+                            () -> fc.craftAuction, () -> { fc.craftAuction=!fc.craftAuction; fc.save(); })
+                    .slider("Craft vs normal weight", "How strongly crafts compete with normal flips for rows and coins. "
+                                    + "1 = equal, higher = more crafts, lower = fewer crafts.",0.2,4,0.1,"x",
+                            () -> fc.craftWeight,v -> {fc.craftWeight=v; fc.save();})
+                    .slider("Minimum coins/hour", "Net hourly return including fills, crafting and sale.",0,100,0.5,"M",
+                            () -> fc.craftMinHourlyMillions,v -> {fc.craftMinHourlyMillions=v; fc.save();})
+                    .slider("Minimum return", "Net profit divided by ingredient cost.",0,100,1,"%",
+                            () -> fc.craftMinRoiPercent,v -> {fc.craftMinRoiPercent=v; fc.save();})
+                    .slider("Minimum profit", "Net profit per Bazaar craft after tax.",0,20,0.1,"M",
+                            () -> fc.craftMinProfitMillions,v -> {fc.craftMinProfitMillions=v; fc.save();})
+                    .slider("Minimum AH profit", "Net profit per Auction House craft after fees.",0,50,0.5,"M",
+                            () -> fc.craftAuctionMinProfitMillions,v -> {fc.craftAuctionMinProfitMillions=v; fc.save();})
+                    .slider("Max craft investment", "Maximum ingredient cost per craft batch, including instant-buy fees.",1,500,1,"M",
+                            () -> fc.craftMaxInvestmentMillions,v -> {fc.craftMaxInvestmentMillions=v; fc.save();})
+                    .slider("Instant buy up to", "Ingredients are bought instantly while that costs less than this share of the craft's profit.",0,30,1,"%",
+                            () -> fc.craftInstaMaxLossPercent,v -> {fc.craftInstaMaxLossPercent=v; fc.save();})
+                    .slider("Max craft time", "Longest craft cycle accepted: ingredient fills, crafting and sale.",0.25,12,0.25,"h",
+                            () -> fc.craftMaxHours,v -> {fc.craftMaxHours=v; fc.save();})
+                    .picker("Blocked recipes", "Never crafted again (an ingredient can't be bought, or the recipe is locked). "
+                                    + "Click one to allow it again.", null,
+                            () -> fc.craftBlockedRecipes == null ? List.of() : fc.craftBlockedRecipes.stream()
+                                    .map(com.coflnet.flipper.data.ItemNames::displayName).toList(),
+                            null, fc::unblockCraftRecipe, fc::save, "")
+                    .slider("Crafts at once", "Crafts running at the same time. Order rows are kept free for them.",1,5,1,"",
+                            () -> fc.craftParallel,v -> {fc.craftParallel=(int)Math.round(v); fc.save();})
+                    .slider("Ender chest page", "Page for newly planned crafts. Existing batches retain their page.",1,9,1,"",
+                            () -> fc.craftStoragePage,v -> {fc.craftStoragePage=(int)Math.round(v); fc.save();})
+                    .info("Active recipes","Estimated net hourly profit per recipe.",com.coflnet.flipper.trading.Trader::craftPlans,()->0xFFD0D0D0)
+                    .info("Craft status","Current batch or reason for waiting.",com.coflnet.flipper.trading.Trader::craftStatus,()->0xFFD0D0D0);
+            b.group("Compactor")
+                    .toggle("Compactor flips","Use the equipped sack compactor for Enchanted Sand or Enchanted Gold Blocks.",
+                            () -> fc.compactorFlipping, () -> {fc.compactorFlipping=!fc.compactorFlipping;fc.save();});
             npcFlipperSettings(b);
             b.group("Item mode")
                     .toggle("Item mode", "Flips only the items below instead of the analyzer's picks. "

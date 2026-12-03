@@ -216,7 +216,7 @@ public class FlipperMod {
         message("\u00a77Analysiere Bazaar-Daten ...");
         COMMANDS.submit(() -> {
             try {
-                MarketData market = Trader.get().marketSnapshot();
+                MarketData market = com.coflnet.flipper.analysis.MarketService.market();
                 if (market == null || market.products.isEmpty()) {
                     market = com.coflnet.flipper.data.BazaarApi.fetch();
                 }
@@ -227,8 +227,9 @@ public class FlipperMod {
                 long purse = ScreenUtil.readPurse();
                 double bankroll = purse > 0 ? Math.max(0, purse - CONFIG.reserveCoins)
                         : 100_000_000;
-                List<FlipAnalyzer.FlipPlan> plans = FlipAnalyzer.compute(market, CONFIG,
-                        bankroll, java.util.Set.of(), 10);
+                List<FlipAnalyzer.FlipPlan> plans = FlipAnalyzer.select(market, CONFIG, bankroll,
+                        java.util.Set.of(), 10, com.coflnet.flipper.analysis.MarketService.compute(market,
+                                CONFIG, bankroll, ScreenUtil.freeInventorySlots()).candidates());
                 message("\u00a76\u00a7l=== Top Flips \u00a77(Bankroll: \u00a7f"
                         + ScreenUtil.formatCoins(bankroll) + "\u00a77) ===");
                 int shown = 0;

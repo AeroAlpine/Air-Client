@@ -226,6 +226,7 @@ public class AhFlipperMod {
                 if (title.contains("auction house")) {
                     // Also when the player opens /ah himself: keeps the co-op wide count fresh.
                     int owned = AhScreenUtil.ownedAuctionsShown(open);
+                    if (owned >= 0 && owned == activeAuctionCount) menuCountAt = now;
                     if (owned >= 0 && owned != activeAuctionCount) {
                         applyMenuCount(owned);
                     }
@@ -242,7 +243,7 @@ public class AhFlipperMod {
                 lastPriorityReleaseCheckAt = now;
                 releaseAhPriorityIfIdle();
             }
-            if (running && client.player != null
+            if ((running || com.coflnet.flipper.FlipperMod.isRunning() && com.coflnet.flipper.FlipperMod.CONFIG.craftAuction) && client.player != null
                     && now - lastActiveCountRefreshAt > 30_000L) {
                 refreshActiveAuctionCountAsync();
             }
@@ -2438,6 +2439,32 @@ public class AhFlipperMod {
     static boolean hasPendingAutoBuy() {
         synchronized (AUTO_QUEUE) {
             return !AUTO_QUEUE.isEmpty();
+        }
+    }
+
+    public static boolean hasCraftAuctionCount() {
+        return activeAuctionCount>=0 && (!AhSlotLimit.isCoop() || System.currentTimeMillis()-menuCountAt<=180_000);
+    }
+    public static int freeCraftAuctionSlots() {
+        if (!hasCraftAuctionCount())
+            return 0;
+        synchronized (LISTING_QUEUE) {
+            return Math.max(0, AhSlotLimit.limit()-activeAuctionCount-LISTING_QUEUE.size()-ACTIVE_LISTINGS.size());
+        }
+    }
+
+    /** Uses the regular listing valuation and returns only a confirmed listing to the craft journal. */
+    public static boolean listCrafted(String tag, String name, long estimate, long cost) {
+        if (freeCraftAuctionSlots() <= 0 || hasPendingAutoBuy()) return false;
+        var lease = AutomationGate.tryAcquire("craft-list", false);
+        if (lease == null) return false;
+        try {
+            if (freeCraftAuctionSlots() <= 0 || AhScreenUtil.findInventoryItem(tag,name) == null) return false;
+            ensureAhPriority();
+            return listPurchasedResult(tag,name,estimate,cost,"",0,false) == ListResult.LISTED;
+        } finally {
+            AutomationGate.release(lease);
+            releaseAhPriorityIfIdle();
         }
     }
 

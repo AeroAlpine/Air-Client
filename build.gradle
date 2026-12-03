@@ -124,6 +124,27 @@ sourceSets {
     }
 }
 
+// Package the capture implementation with its own passive hooks and mod metadata.
+sourceSets {
+    pathCapture {
+        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+    }
+}
+
+tasks.register('pathCaptureJar', Jar) {
+    archiveBaseName = 'Pathfinder-Recorder'
+    archiveVersion = '0.1.0'
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    from(sourceSets.pathCapture.output)
+    from(sourceSets.client.output.classesDirs) {
+        include 'com/coflnet/interactions/PathCaptureFile*.class'
+        include 'com/coflnet/interactions/PathCaptureMarkers*.class'
+        include 'com/coflnet/interactions/PathfinderCapture*.class'
+        include 'com/coflnet/pathing/PlayerMovementStats.class'
+    }
+}
+
+
 def updaterJar = tasks.register('updaterJar', Jar) {
     archiveFileName = 'air-client-updater.jar'
     destinationDirectory = layout.buildDirectory.dir('updater')
@@ -180,6 +201,22 @@ tasks.register('bazaarChatEventTest', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
 }
 tasks.named('check') { dependsOn 'bazaarChatEventTest' }
+
+tasks.register('craftPortfolioTest', JavaExec) {
+    dependsOn voiceTestClasses, clientClasses
+    classpath = sourceSets.voiceTest.runtimeClasspath
+    mainClass = 'com.coflnet.flipper.trading.CraftPortfolioTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn 'craftPortfolioTest' }
+
+tasks.register('analyzerOfflineTest', JavaExec) {
+    dependsOn voiceTestClasses, clientClasses
+    classpath = sourceSets.voiceTest.runtimeClasspath
+    mainClass = 'com.coflnet.flipper.analysis.AnalyzerOfflineTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn 'analyzerOfflineTest' }
 
 tasks.register('bazaarProfitTest', JavaExec) {
     dependsOn voiceTestClasses, clientClasses

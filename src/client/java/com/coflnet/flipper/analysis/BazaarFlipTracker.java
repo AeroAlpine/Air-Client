@@ -22,7 +22,6 @@ import java.util.Set;
 public final class BazaarFlipTracker {
     /** A purse that can not be read (not on SkyBlock): plan with this much. */
     private static final double FALLBACK_BANKROLL = 100_000_000.0;
-    private static final long SCAN_BUDGET_MS = 45_000L;
 
     public enum Sort {
         CPH("Coins/h"), MARGIN("Margin"), PROFIT("Profit/flip"), SCORE("Score");
@@ -96,6 +95,7 @@ public final class BazaarFlipTracker {
             return;
         }
         running = true;
+        MarketService.hold("flips-screen");
         thread = new Thread(BazaarFlipTracker::loop, "Bazaar-Flips-Scan");
         thread.setDaemon(true);
         thread.start();
@@ -103,6 +103,7 @@ public final class BazaarFlipTracker {
 
     public static synchronized void stop() {
         running = false;
+        MarketService.release("flips-screen");
         if (thread != null) {
             thread.interrupt();
             thread = null;
@@ -142,7 +143,11 @@ public final class BazaarFlipTracker {
         scanning = true;
         scanStartedAt = System.currentTimeMillis();
         try {
-            MarketData data = BazaarApi.fetch();
+            // Same data as the flipper (market service); the first time it may not be there yet.
+            MarketData data = MarketService.market();
+            if (data == null) {
+                data = BazaarApi.fetch();
+            }
             if (data == null || data.products.isEmpty()) {
                 fail("Bazaar API not reachable");
                 return;
@@ -157,8 +162,8 @@ public final class BazaarFlipTracker {
                 fail("Purse below the reserve (" + ScreenUtil.formatCoins(cfg.reserveCoins) + ")");
                 return;
             }
-            List<FlipAnalyzer.FlipPlan> candidates = FlipAnalyzer.candidates(data, cfg, bankroll, null,
-                    () -> !running, SCAN_BUDGET_MS);
+            List<FlipAnalyzer.FlipPlan> candidates = MarketService.compute(data, cfg, bankroll,
+                    ScreenUtil.freeInventorySlots()).candidates();
             Set<String> itemMode = new HashSet<>(BazaarLimits.itemModeProducts(cfg, data));
             lastCandidates = List.copyOf(candidates);
             snapshot = new Snapshot(pickTop(candidates), itemMode, candidates.size(), bankroll, known,
