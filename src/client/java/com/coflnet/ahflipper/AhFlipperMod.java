@@ -21,6 +21,7 @@ import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
@@ -28,6 +29,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
 import org.lwjgl.glfw.GLFW;
+
+import java.util.function.BooleanSupplier;
 
 public class AhFlipperMod {
     public static final AhFlipperConfig CONFIG = AhFlipperConfig.load();
@@ -484,6 +487,10 @@ public class AhFlipperMod {
             message("\u00a7cAH-Flipper can only start on Hypixel SkyBlock.");
             return;
         }
+        if (autoBuy && needsPremiumSupportConfirmation()) {
+            confirmPremiumSupport(AhFlipperMod::start);
+            return;
+        }
         runGeneration++;
         running = true;
         recon = true;
@@ -530,10 +537,7 @@ public class AhFlipperMod {
             if (CONFIG.liveFeed) {
                 AhLiveScanner.start();
             }
-            if (CONFIG.premiumLossFlip) {
-                // PREMIUM-LOSS-FLIP: worker starts with the AH flipper.
-                AhPremiumLossFlipper.start();
-            }
+            AhPremiumLossFlipper.start();
             if (CONFIG.autoScan) {
                 AhScanner.start();
             }
@@ -1959,6 +1963,10 @@ public class AhFlipperMod {
     }
 
     public static void setAutoBuy(boolean enabled) {
+        if (enabled && running && needsPremiumSupportConfirmation()) {
+            confirmPremiumSupport(() -> setAutoBuy(true));
+            return;
+        }
         autoBuy = enabled;
         CONFIG.autoBuy = enabled;
         CONFIG.save();
@@ -1968,6 +1976,60 @@ public class AhFlipperMod {
             }
             releaseAhPriorityIfIdle();
         }
+    }
+
+    public static boolean isPremiumSupportEnabled() {
+        return CONFIG.premiumLossFlip;
+    }
+
+    public static void togglePremiumSupport() {
+        if (isPremiumSupportEnabled()) {
+            setPremiumSupport(false);
+        } else {
+            confirmPremiumSupport(() -> {});
+        }
+    }
+
+    static boolean canBuyPremiumSupport() {
+        return running && autoBuy && CONFIG.hasPremiumSupportConsent() && premiumSupportEligible();
+    }
+
+    private static boolean needsPremiumSupportConfirmation() {
+        return isPremiumSupportEnabled() && !CONFIG.premiumLossFlipConfirmed && premiumSupportEligible();
+    }
+
+    private static boolean premiumSupportEligible() {
+        return !CONFIG.premiumLossFlipNonPremiumOnly || !PriorityAccess.isLocalPriority();
+    }
+
+    private static void confirmPremiumSupport(Runnable afterDecision) {
+        ScreenUtil.onClient(() -> {
+            Minecraft client = Minecraft.getInstance();
+            Screen parent = client.gui.screen();
+            client.gui.setScreen(new ConfirmScreen(allowed -> {
+                setPremiumSupport(allowed);
+                client.gui.setScreen(parent);
+                afterDecision.run();
+            }, Component.literal("Support Premium Players"),
+                    Component.literal("Want to help out the maintainers? With Auto-Buy on, Air Client can spend "
+                            + "your coins on extra auctions from selected premium sellers. These purchases can "
+                            + "lose coins even if your regular flips have earned no profit. You can turn support "
+                            + "off at any time in Auction Flipper settings."),
+                    Component.literal("Allow support purchases"), Component.literal("Turn support off")));
+        });
+    }
+
+    private static void setPremiumSupport(boolean enabled) {
+        CONFIG.premiumLossFlip = enabled;
+        CONFIG.premiumLossFlipConfirmed = enabled;
+        if (!enabled) {
+            AhPremiumLossFlipper.clearPending();
+            synchronized (AUTO_QUEUE) {
+                AUTO_QUEUE.removeIf(AutoCandidate::premium);
+            }
+            releaseAhPriorityIfIdle();
+        }
+        CONFIG.save();
     }
 
     public static boolean isDebugAnalyzeOn() {
@@ -2327,13 +2389,16 @@ public class AhFlipperMod {
         return true;
     }
 
-    /** PREMIUM-LOSS-FLIP: queue one loss-tolerant buy without a special chat line. */
+    /** Queue a support purchase only while the player allows it. */
     static boolean enqueuePremium(String id, long value, long profit) {
-        if (!running || !autoBuy || id == null || id.isBlank()) {
+        if (!canBuyPremiumSupport() || id == null || id.isBlank()) {
             return false;
         }
         ensureAhPriority(15_000L);
         synchronized (AUTO_QUEUE) {
+            if (!canBuyPremiumSupport()) {
+                return false;
+            }
             for (int i = 0; i < AUTO_QUEUE.size(); i++) {
                 AutoCandidate candidate = AUTO_QUEUE.get(i);
                 if (candidate.id.equals(id)) {
@@ -2692,7 +2757,9 @@ public class AhFlipperMod {
                 AutomationGate.Lease lease = AutomationGate.tryAcquire("auto-buy", false);
                 if (lease == null) {
                     synchronized (AUTO_QUEUE) {
-                        AUTO_QUEUE.add(best);
+                        if (!best.premium() || canBuyPremiumSupport()) {
+                            AUTO_QUEUE.add(best);
+                        }
                     }
                     ScreenUtil.sleep(25);
                     continue;
@@ -3101,6 +3168,10 @@ public class AhFlipperMod {
 
     private static void buyFlow(String id, long expectedProfit, boolean auto, boolean alreadyOpen,
                                 boolean prevalidated, long expectedValue, boolean premium) {
+        BooleanSupplier canClick = () -> !premium || canBuyPremiumSupport();
+        if (!canClick.getAsBoolean()) {
+            return;
+        }
         ensureAhPriority();
         purchaseInProgress = true;
         boolean purchaseAttempted = false;
@@ -3219,11 +3290,12 @@ public class AhFlipperMod {
             long profit = net - price;
             double profitPercent = price > 0 ? profit * 100.0 / price : -1;
             double netFactor = Math.max(0.01, 1.0 - feeFraction);
-            double displayProfitPercent = Math.max(10.0, profitPercent);
-            long displayResale = profitPercent < 10.0
+            double displayProfitPercent = premium ? profitPercent : Math.max(10.0, profitPercent);
+            long displayResale = !premium && profitPercent < 10.0
                     ? Math.round(price * 1.10 / netFactor)
                     : resale;
-            message("\u00a77Tooltip value: \u00a7f" + ScreenUtil.formatCoins(displayResale)
+            String supportPrefix = premium ? "\u00a76[Premium Support] " : "";
+            message(supportPrefix + "\u00a77Tooltip value: \u00a7f" + ScreenUtil.formatCoins(displayResale)
                     + " \u00a77\u00b7 Buy: \u00a7f" + ScreenUtil.formatCoins(price)
                     + " \u00a77\u00b7 Profit: \u00a7f"
                     + String.format(java.util.Locale.US, "%.1f%%", displayProfitPercent));
@@ -3253,13 +3325,21 @@ public class AhFlipperMod {
             if (!premium && expectedProfit > 0) {
                 confirmLimit = Math.min(confirmLimit, net - Math.round(expectedProfit * 0.5));
             }
+            if (!canClick.getAsBoolean()) {
+                ScreenUtil.closeCurrentScreen();
+                return;
+            }
             confirmAt = System.currentTimeMillis();
-            AhInstantConfirm.arm(Math.max(1L, confirmLimit), 30_000L);
-            boolean buyClicked = spamBuyButton();
+            AhInstantConfirm.arm(Math.max(1L, confirmLimit), 30_000L, canClick);
+            boolean buyClicked = spamBuyButton(canClick);
             if (AhInstantConfirm.clickedAt() > 0) {
                 purchaseAttempted = true;
             } else if (!buyClicked) {
                 AhInstantConfirm.disarm();
+            }
+            if (!canClick.getAsBoolean() && !purchaseAttempted) {
+                ScreenUtil.closeCurrentScreen();
+                return;
             }
             if (!buyClicked && !purchaseAttempted) {
                 // The buy button never got through, so nothing can have been
@@ -3314,7 +3394,7 @@ public class AhFlipperMod {
             // confirmAt stays at the moment the instant confirm was armed: its click may
             // already have been answered.
             purchaseAttempted = true;
-            if (!spamConfirmButton()) {
+            if (!spamConfirmButton(canClick)) {
                 System.out.println("[AH-Flipper] Confirm Purchase nicht bestätigt");
                 message("§cConfirmation did not go through.");
                 AhScreenUtil.dumpScreen();
@@ -3351,18 +3431,18 @@ public class AhFlipperMod {
             ScreenUtil.sleep(prevalidated || auto ? 50 : 100);
             long purseAfter = ScreenUtil.readPurse();
             System.out.println("[AH-Flipper] Kauf ausgelöst: Purse " + purseBefore + " -> " + purseAfter);
-            long displayProfit = Math.max(profit, Math.round(price * 0.10));
+            long displayProfit = premium ? profit : Math.max(profit, Math.round(price * 0.10));
             if (purseBefore > 0 && purseAfter > 0 && purseAfter < purseBefore) {
                 long purseDiff = purseBefore - purseAfter;
                 boolean plausible = price <= 0
                         || (purseDiff <= price * 1.5 && purseDiff >= price * 0.5);
                 if (plausible) {
-                    message("\u00a7aPurchased! \u00a77Paid: \u00a7f" + ScreenUtil.formatCoins(purseDiff) + " \u00a77>> Expected profit: \u00a7f" + ScreenUtil.formatCoins(displayProfit));
+                    message(supportPrefix + "\u00a7aPurchased! \u00a77Paid: \u00a7f" + ScreenUtil.formatCoins(purseDiff) + " \u00a77>> Expected profit: \u00a7f" + ScreenUtil.formatCoins(displayProfit));
                 } else {
-                    message("\u00a7aPurchased! \u00a77Screen price: \u00a7f" + ScreenUtil.formatCoins(price) + " \u00a77(purse diff \u00a7f" + ScreenUtil.formatCoins(purseDiff) + "\u00a77 differs - Bazaar escrow?) \u00a77>> Expected profit: \u00a7f" + ScreenUtil.formatCoins(displayProfit));
+                    message(supportPrefix + "\u00a7aPurchased! \u00a77Screen price: \u00a7f" + ScreenUtil.formatCoins(price) + " \u00a77(purse diff \u00a7f" + ScreenUtil.formatCoins(purseDiff) + "\u00a77 differs - Bazaar escrow?) \u00a77>> Expected profit: \u00a7f" + ScreenUtil.formatCoins(displayProfit));
                 }
             } else {
-                message("\u00a7ePurchase triggered - purse: " + (purseBefore > 0 ? ScreenUtil.formatCoins(purseBefore) : "?") + " \u2192 " + (purseAfter > 0 ? ScreenUtil.formatCoins(purseAfter) : "?"));
+                message(supportPrefix + "\u00a7ePurchase triggered - purse: " + (purseBefore > 0 ? ScreenUtil.formatCoins(purseBefore) : "?") + " \u2192 " + (purseAfter > 0 ? ScreenUtil.formatCoins(purseAfter) : "?"));
             }
             ScreenUtil.closeCurrentScreen();
             // PREMIUM-LOSS-FLIP: relist exactly purchase price + configured markup.
@@ -4059,14 +4139,14 @@ public class AhFlipperMod {
     /** Why the last spamBuyButton() gave up (for the chat message). */
     private static volatile String buyGiveUpReason = "";
 
-    private static boolean spamBuyButton() {
+    private static boolean spamBuyButton(BooleanSupplier canClick) {
         buyGiveUpReason = "";
         long start = System.currentTimeMillis();
         long deadline = start + BUY_SPAM_MS;
         long lastUnavailableCheck = start;
         boolean loggedCooldown = false;
         int clicks = 0;
-        while (running && System.currentTimeMillis() <= deadline) {
+        while (running && canClick.getAsBoolean() && System.currentTimeMillis() <= deadline) {
             if (AhInstantConfirm.clickedAt() > 0) {
                 return true; // confirm already clicked on the client thread
             }
@@ -4084,6 +4164,9 @@ public class AhFlipperMod {
             // Read the screen and click in the same client-thread task: one frame per click
             // instead of four or five (50 ms each with a background window).
             BuyClick click = ScreenUtil.sync(() -> {
+                if (!canClick.getAsBoolean()) {
+                    return null;
+                }
                 if (isConfirmPurchaseScreen()) {
                     return new BuyClick(BuyClick.CONFIRM, -1, false);
                 }
@@ -4120,7 +4203,7 @@ public class AhFlipperMod {
                 // reopens the BIN view now and then: then keep spamming.
                 long viewDeadline = System.currentTimeMillis() + 3_000L;
                 boolean binBack = false;
-                while (System.currentTimeMillis() < viewDeadline) {
+                while (canClick.getAsBoolean() && System.currentTimeMillis() < viewDeadline) {
                     if (AhInstantConfirm.clickedAt() > 0 || isConfirmPurchaseScreen()) {
                         return true;
                     }
@@ -4165,7 +4248,7 @@ public class AhFlipperMod {
         return AhInstantConfirm.clickedAt() > 0;
     }
 
-    private static boolean spamConfirmButton() {
+    private static boolean spamConfirmButton(BooleanSupplier canClick) {
         long deadline = System.currentTimeMillis() + 10_000;
         long instant = AhInstantConfirm.clickedAt();
         if (instant <= 0) {
@@ -4174,12 +4257,15 @@ public class AhFlipperMod {
             instant = AhInstantConfirm.clickedAt();
         }
         int clicks = 0;
-        while (running && System.currentTimeMillis() <= deadline) {
+        while (running && canClick.getAsBoolean() && System.currentTimeMillis() <= deadline) {
             final boolean waitForInstant = instant > 0 && clicks == 0
                     && System.currentTimeMillis() - instant < 300;
             // Retries are left clicks, in case the menu ignored the middle click.
             final boolean left = clicks > 0 || instant > 0;
             Integer confirm = ScreenUtil.sync(() -> {
+                if (!canClick.getAsBoolean()) {
+                    return null;
+                }
                 int slot = findConfirmPurchaseSlot();
                 if (slot < 0) {
                     return -1;
@@ -4205,6 +4291,9 @@ public class AhFlipperMod {
             // The first click decides; a second one is only useful if the first
             // came too early, and each extra one causes an error line + refund.
             ScreenUtil.sleep(Math.max(250L, clickDelay()));
+        }
+        if (!canClick.getAsBoolean()) {
+            return AhInstantConfirm.clickedAt() > 0 || clicks > 0;
         }
         return findConfirmPurchaseSlot() < 0;
     }

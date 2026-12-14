@@ -808,7 +808,12 @@ public final class  ClickGuiScreen extends Screen {
                 AhFlipperMod.CONFIG.ahPanelEnabled=!AhFlipperMod.CONFIG.ahPanelEnabled;
                 AhFlipperMod.CONFIG.save();
             });
-            toggle(skyblock,"Auto-Buy",AhFlipperMod::isAutoBuyOn,AhFlipperMod::toggleAutoBuy);
+            toggle(skyblock, "Auto-Buy", AhFlipperMod::isAutoBuyOn, AhFlipperMod::toggleAutoBuy);
+            toggle(skyblock, "Support Premium Players", AhFlipperMod::isPremiumSupportEnabled,
+                    AhFlipperMod::togglePremiumSupport);
+            optionLabel(skyblock, "Helps support the maintainers.");
+            optionLabel(skyblock, "Extra buys from premium sellers may lose coins.");
+            optionLabel(skyblock, "On by default. Asks for permission before buying.");
             toggle(skyblock,"Glass",()->AhFlipperMod.CONFIG.ahPanelGlass,()-> {
                 AhFlipperMod.CONFIG.ahPanelGlass=!AhFlipperMod.CONFIG.ahPanelGlass;
                 AhFlipperMod.CONFIG.save();

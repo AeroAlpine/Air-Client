@@ -1,5 +1,7 @@
 package com.coflnet.ahflipper;
 
+import com.google.gson.Gson;
+
 import java.util.List;
 
 public final class AhProtectedBiddersTest {
@@ -41,6 +43,19 @@ public final class AhProtectedBiddersTest {
         check(AhPremiumLossFlipper.premiumListPrice(1L, 0.0) == 2L,
                 "premium relist never equals the purchase price");
 
+        AhFlipperConfig defaults = new AhFlipperConfig();
+        check(defaults.premiumLossFlip, "support setting defaults to on");
+        check(!defaults.hasPremiumSupportConsent(), "new users must confirm support purchases");
+
+        Gson gson = new Gson();
+        AhFlipperConfig legacy = gson.fromJson("{\"premiumLossFlip\":true}", AhFlipperConfig.class);
+        check(!legacy.hasPremiumSupportConsent(), "old enabled settings do not grant consent");
+        legacy.premiumLossFlipConfirmed = true;
+        AhFlipperConfig confirmed = gson.fromJson(gson.toJson(legacy), AhFlipperConfig.class);
+        check(confirmed.hasPremiumSupportConsent(), "explicit consent survives a config reload");
+        confirmed.premiumLossFlip = false;
+        check(!confirmed.hasPremiumSupportConsent(), "turning support off blocks purchases");
+
         // priority players are always protected
         List<String> priority = PriorityAccess.protectedPlayers();
         check(!priority.isEmpty(), "priority list is not empty");
@@ -49,7 +64,7 @@ public final class AhProtectedBiddersTest {
         check(!PriorityAccess.isName("ayoxis"), "non-priority name");
         check(AhProtectedBidders.isProtectedName(priorityName), "priority is protected everywhere");
         check(PriorityAccess.protectedPlayers().containsAll(priority), "priority in protected list");
-        System.out.println("PASS: dont-outbid chat names and player list");
+        System.out.println("PASS: protected bidders and premium support consent");
     }
 
     private static void check(boolean condition, String label) {
