@@ -387,6 +387,10 @@ final class SkyblockModules {
                             () -> com.coflnet.ahflipper.PriorityAccess.isLocalPriority() ? 0xFFA4F0C1 : 0xFFD0D0D0)
                     .toggle("Auto-buy", "Buys flips on its own. Off: only shows them.",
                             AhFlipperMod::isAutoBuyOn, AhFlipperMod::toggleAutoBuy)
+                    .toggle("Support Premium Players", "Want to help out the maintainers? Auto-buy may spend "
+                                    + "your coins on extra auctions from selected premium sellers, at a possible loss. "
+                                    + "Starts on and asks for permission before any support purchase.",
+                            AhFlipperMod::isPremiumSupportEnabled, AhFlipperMod::togglePremiumSupport)
                     .slider("Min profit", "Only flips that make at least this much after tax.", 0, 100, 1, "%",
                             () -> c.minProfitPercent, v -> {
                                 c.minProfitPercent = v;

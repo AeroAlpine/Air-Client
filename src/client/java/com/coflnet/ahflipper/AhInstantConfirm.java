@@ -8,6 +8,7 @@ import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 
 /**
  * Clicks "Confirm Purchase" the moment its items arrive. Called from the container packet
@@ -19,6 +20,7 @@ import java.util.Locale;
  */
 public final class AhInstantConfirm {
     private static volatile long armedUntil;
+    private static BooleanSupplier canClick;
     private static volatile long maxPrice;
     private static volatile long clickedAt;
     private static volatile long clickedPrice;
@@ -29,7 +31,8 @@ public final class AhInstantConfirm {
     }
 
     /** @param maxPrice highest confirm price to click, 0 or less for no limit */
-    public static void arm(long maxPrice, long timeoutMs) {
+    public static void arm(long maxPrice, long timeoutMs, BooleanSupplier canClick) {
+        AhInstantConfirm.canClick = canClick;
         AhInstantConfirm.maxPrice = maxPrice;
         clickedAt = 0;
         clickedPrice = 0;
@@ -92,7 +95,7 @@ public final class AhInstantConfirm {
                     + " - nicht geklickt");
             return;
         }
-        if (!ScreenUtil.middleClickNow(slot)) {
+        if (!canClick.getAsBoolean() || !ScreenUtil.middleClickNow(slot)) {
             return;
         }
         clickedContainer = id;

@@ -24,12 +24,11 @@ final class AhPremiumLossFlipper {
 
     /** PREMIUM-LOSS-FLIP: start with the AH flipper. */
     public static void start() {
-        if (running || !AhFlipperMod.CONFIG.premiumLossFlip
-                || !AhFlipperMod.isRunning()) {
+        if (running || !AhFlipperMod.isRunning()) {
             return;
         }
         running = true;
-        resetCycle();
+        clearPending();
         worker = new Thread(AhPremiumLossFlipper::loop, "skycofl-premium-loss-flip");
         worker.setDaemon(true);
         worker.start();
@@ -43,11 +42,7 @@ final class AhPremiumLossFlipper {
             thread.interrupt();
         }
         worker = null;
-        synchronized (LOCK) {
-            pending = false;
-            flipsSince = 0;
-            nextAt = 0;
-        }
+        clearPending();
     }
 
     /** PREMIUM-LOSS-FLIP: called after a successful normal auto-buy. */
@@ -56,7 +51,7 @@ final class AhPremiumLossFlipper {
             return;
         }
         synchronized (LOCK) {
-            if (pending) {
+            if (pending || !canRun()) {
                 return;
             }
             flipsSince++;
@@ -103,7 +98,7 @@ final class AhPremiumLossFlipper {
 
     private static void attemptPremiumBuy() {
         if (!canRun()) {
-            finishCycle();
+            clearPending();
             return;
         }
         long purse = ScreenUtil.readPurse();
@@ -146,12 +141,12 @@ final class AhPremiumLossFlipper {
             }
         }
         if (eligible.isEmpty()) {
-            finishCycle();
+            clearPending();
             return;
         }
         Candidate pick = eligible.get(ThreadLocalRandom.current().nextInt(eligible.size()));
         AhFlipperMod.enqueuePremium(pick.auction.uuid, pick.value, 0);
-        finishCycle();
+        clearPending();
     }
 
     /**
@@ -240,25 +235,10 @@ final class AhPremiumLossFlipper {
     }
 
     private static boolean canRun() {
-        return running
-                && AhFlipperMod.CONFIG.premiumLossFlip
-                && AhFlipperMod.isRunning()
-                && AhFlipperMod.isAutoBuyOn()
-                && (!AhFlipperMod.CONFIG.premiumLossFlipNonPremiumOnly
-                || !PriorityAccess.isLocalPriority());
+        return running && AhFlipperMod.canBuyPremiumSupport();
     }
 
-    private static void finishCycle() {
-        synchronized (LOCK) {
-            pending = false;
-            flipsSince = 0;
-            nextAt = 0;
-            nextAfter = randomBetween(AhFlipperMod.CONFIG.premiumLossFlipAfterMin,
-                    AhFlipperMod.CONFIG.premiumLossFlipAfterMax);
-        }
-    }
-
-    private static void resetCycle() {
+    static void clearPending() {
         synchronized (LOCK) {
             pending = false;
             flipsSince = 0;

@@ -50,13 +50,19 @@ client toolkit: ESP, Xray, KillAura, a liquid-glass HUD and built-in voice chat.
 | --- | --- |
 | **Bazaar Flipper** | Places buy orders and sell offers, always 0.1 coins better than the best price. Limits for total investment, per session and per item, Bazaar daily limit tracking, item mode for picking your own items, and filters for coins/hour, margin, weekly volume and price swings. |
 | **Bazaar Flips** | Live list of the best Bazaar flips right now, sorted by coins per hour, using the same filters as the bot. |
-| **Auction Flipper (AH flipper)** | Finds underpriced BIN auctions, buys them and lists them again for profit. Minimum profit after tax, bankroll limit, lowest-BIN checks and an item blocklist (press **K** on an item). |
+| **Auction Flipper (AH flipper)** | Finds underpriced BIN auctions, buys them and lists them again for profit. Minimum profit after tax, bankroll limit, lowest-BIN checks and an item blocklist (press **K** on an item). See [Support Premium Players](#support-premium-players) for the separate support purchases. |
 | **Auto-Bid** | Bids on normal auctions that end soon and are worth more than the bid, and lists won items automatically. |
 | **Lowballing** | Walks the hub, asks players for items and makes low offers. Smart chat replies, profit and bankroll limits, looping rounds. |
 | **AH Investments** | Finds auction items that are cheap now and expected to rise over the next days. |
 | **Fire Sale Skins** | Rates Fire Sale skins by expected return after the sale ends, with trend, confidence and a backtest. |
 | **Item Value** | Adds the estimated market value to item tooltips, optionally broken down into enchants, stars and gems. |
 | **Profit tracking** | Profit HUD for SkyBlock overall and per module, plus on-screen panels for every bot. |
+
+### Support Premium Players
+
+If you want to help out the maintainers, look for **Support Premium Players** in **Auction Flipper → Flipping**. The setting starts on and asks for permission before any support purchase. You can turn it off at any time.
+
+When you allow support purchases, Auto-Buy can spend your SkyBlock coins on extra BIN auctions from a list of premium sellers the project can update remotely. By default, it can accept trades with an estimated loss of up to 10% after fees. Actual proceeds depend on resale, and the purchases can happen before you've earned any profit from regular flips. The client labels these trades **Premium Support** in chat.
 
 ### SkyBlock macros and helpers
 
