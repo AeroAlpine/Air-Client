@@ -50,6 +50,12 @@ upstream project for the full license text.
   movement, learned cost penalties) and shipped as the nested mod `baritone`.
   Licence text: `baritone/LICENSE`.
 
+## Typography
+
+DM Sans Medium and Bold by the DM Sans Project Authors are bundled under
+the SIL Open Font License 1.1. The source is https://github.com/googlefonts/dm-fonts
+and the license is included in `assets/voicechat/font/ofl_dmsans.txt`.
+
 ## Minecraft
 
 Minecraft is a trademark of Mojang Synergies AB. This project is not

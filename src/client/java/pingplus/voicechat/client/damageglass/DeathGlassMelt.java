@@ -26,6 +26,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
+import pingplus.voicechat.client.gui.air.AirUi;
 
 /**
  * Death glass: a dead entity freezes into a 100% reflective statue, then bursts
@@ -131,8 +132,9 @@ public final class DeathGlassMelt {
     public static void initialize() { ClientTickEvents.END_CLIENT_TICK.register(DeathGlassMelt::tick); }
 
     private static void tick(Minecraft client) {
-        if (world != client.level) { BURSTS.clear(); HIDDEN.clear(); ACTIVE.clear(); ticks = 0; world = client.level; }
-        if (client.level == null || client.isPaused()) return;
+        var level = AirUi.legacy() ? client.level : null;
+        if (world != level) { BURSTS.clear(); HIDDEN.clear(); ACTIVE.clear(); ticks = 0; world = level; }
+        if (level == null || client.isPaused()) return;
         ticks++;
         for (var entity : client.level.entitiesForRendering()) {
             if (!(entity instanceof LivingEntity living) || living.isAlive()) continue;
@@ -168,7 +170,7 @@ public final class DeathGlassMelt {
     }
 
     public static void submit(CameraRenderState camera, SubmitNodeCollector collector) {
-        if (!DamageGlassSettings.deathWave() || world != Minecraft.getInstance().level || ACTIVE.isEmpty()) return;
+        if (!AirUi.legacy() || !DamageGlassSettings.deathWave() || world != Minecraft.getInstance().level || ACTIVE.isEmpty()) return;
         float partial = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
         for (Burst burst : ACTIVE) {
             if (!(burst.player ? DamageGlassSettings.players() : DamageGlassSettings.mobs())) continue;

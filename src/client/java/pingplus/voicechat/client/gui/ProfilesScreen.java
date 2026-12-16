@@ -1,5 +1,9 @@
 package pingplus.voicechat.client.gui;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.air.AirIcon;
+import pingplus.voicechat.client.gui.air.AirCanvas;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -13,7 +17,7 @@ import pingplus.voicechat.client.profile.ProfileStore;
 import java.util.List;
 
 /** Native focusable controls with pagination so every saved profile remains reachable. */
-public final class ProfilesScreen extends Screen {
+public final class ProfilesScreen extends AirDialog {
     private final Screen parent;
     private final ClientProfiles profiles;
     private List<ProfileStore.Profile> saved = List.of();
@@ -28,7 +32,7 @@ public final class ProfilesScreen extends Screen {
         this.profiles = profiles;
     }
 
-    @Override protected void init() {
+    @Override protected void initDialog() {
         panelWidth = Math.min(360, width - 24);
         panelHeight = Math.min(330, height - 24);
         left = (width - panelWidth) / 2;
@@ -59,6 +63,7 @@ public final class ProfilesScreen extends Screen {
         next.active = page + 1 < pages;
         nameY = navigationY + 28;
         name = addRenderableWidget(new EditBox(font, x, nameY + 12, inner - 86, 20, Component.literal("Profile name")));
+        styleField(name);
         name.setMaxLength(ProfileStore.MAX_NAME_LENGTH);
         name.setHint(Component.literal("Profile name"));
         name.setValue(draft);
@@ -113,16 +118,27 @@ public final class ProfilesScreen extends Screen {
         catch (Exception e) { status = e.getMessage() == null ? "Could not update profile" : e.getMessage(); error = true; }
         rebuildWidgets();
     }
-    @Override public void extractBackground(GuiGraphicsExtractor g, int mx, int my, float dt) {
-        super.extractBackground(g, mx, my, dt);
-        GlassStyle.surface(g, left, top, panelWidth, panelHeight, 1, .2f);
+    @Override protected void backdrop(GuiGraphicsExtractor g, int mx, int my, float dt) {
+        super.backdrop(g, mx, my, dt);
+        surface(g, left, top, panelWidth, panelHeight, 1, .2f);
+        fieldFrame(name);
     }
-    @Override public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float dt) {
-        super.extractRenderState(g, mx, my, dt);
+    @Override protected void content(GuiGraphicsExtractor g, int mx, int my, float dt) {
+        super.content(g, mx, my, dt);
         g.nextStratum();
-        g.text(font, GlassStyle.label("PROFILES"), left + 12, top + 10, GlassStyle.TEXT, false);
+        if (AirUi.legacy()) g.text(font, GlassStyle.label("PROFILES"), left + 12, top + 10, GlassStyle.TEXT, false);
+        else {
+            canvas.icon(AirIcon.LAYERS,left+12,top+14,14,AirCanvas.ICE);
+            canvas.text("Profiles",left+32,top+14,1.36f,true,AirCanvas.TEXT);
+        }
         label(g, "Active: " + activeName, left + 12, top + 26, panelWidth - 24, GlassStyle.MUTED);
-        if (saved.isEmpty()) label(g, "Save your current settings as a new profile.", left + 12, listY + 5, panelWidth - 24, GlassStyle.MUTED);
+        if (!AirUi.legacy() && saved.isEmpty()) {
+            int cy=listY+pageSize*12;
+            canvas.box(left+12,listY,panelWidth-24,pageSize*24-5,8,0x095bafeb);
+            canvas.icon(AirIcon.LAYERS,width/2-12,cy-26,24,AirCanvas.ICE);
+            canvas.center("No profiles yet",width/2,cy+3,1.32f,true,AirCanvas.TEXT);
+            canvas.center("Enter a name below to save your current settings.",width/2,cy+23,1.02f,false,AirCanvas.SECONDARY);
+        } else if (saved.isEmpty()) label(g, "Save your current settings as a new profile.", left + 12, listY + 5, panelWidth - 24, GlassStyle.MUTED);
         int pages = Math.max(1, (saved.size() + pageSize - 1) / pageSize);
         g.centeredText(font, (page + 1) + " / " + pages, width / 2, listY + pageSize * 24 + 6, GlassStyle.MUTED);
         g.text(font, GlassStyle.label("Name"), left + 12, nameY, GlassStyle.MUTED, false);

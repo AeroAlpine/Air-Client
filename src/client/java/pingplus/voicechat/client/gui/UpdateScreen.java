@@ -1,5 +1,7 @@
 package pingplus.voicechat.client.gui;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -7,7 +9,7 @@ import net.minecraft.network.chat.Component;
 import pingplus.voicechat.client.updater.ClientUpdater;
 
 /** Download is explicit; closing this screen keeps the background download running. */
-public final class UpdateScreen extends Screen {
+public final class UpdateScreen extends AirDialog {
     private final Screen parent;
     private final ClientUpdater updater = ClientUpdater.get();
     private Button action;
@@ -18,7 +20,17 @@ public final class UpdateScreen extends Screen {
         this.parent = parent;
     }
 
-    @Override protected void init() {
+    @Override protected int preferredHeight() { return 342; }
+
+    @Override protected void backdrop(GuiGraphicsExtractor g,int mx,int my,float dt) {
+        super.backdrop(g,mx,my,dt);
+        if (!AirUi.legacy()) {
+            canvas.surface(width/2-184,top-16,368,161,12);
+            g.nextStratum();
+        }
+    }
+
+    @Override protected void initDialog() {
         top = Math.max(12, height / 2 - 70);
         int buttonWidth = Math.min(150, (width - 28) / 2);
         action = addRenderableWidget(Button.builder(Component.literal("Update"), button -> {
@@ -48,10 +60,11 @@ public final class UpdateScreen extends Screen {
         };
     }
 
-    @Override public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float dt) {
-        super.extractRenderState(g, mx, my, dt);
+    @Override protected void content(GuiGraphicsExtractor g, int mx, int my, float dt) {
+        super.content(g, mx, my, dt);
         var state = updater.snapshot();
-        g.centeredText(font, title, width / 2, top, 0xFFFFFFFF);
+        if (AirUi.legacy()) g.centeredText(font, title, width / 2, top, 0xFFFFFFFF);
+        else canvas.center(title.getString(),width/2,top+4,1.42f,true,0xff88dcff);
         line(g, "Installed version: " + updater.version(), top + 22, 0xFFDDDDDD);
         if (state.release() != null) line(g, "Available version: " + state.release().version(), top + 36, 0xFFA4F0C1);
         line(g, state.message(), top + 56, state.state() == ClientUpdater.State.ERROR ? 0xFFFF9B99 : 0xFFFFFFFF);
@@ -62,7 +75,7 @@ public final class UpdateScreen extends Screen {
     }
 
     private void line(GuiGraphicsExtractor g, String text, int y, int color) {
-        g.centeredText(font, font.plainSubstrByWidth(text, Math.max(40, width - 20)), width / 2, y, color);
+        g.centeredText(font, font.plainSubstrByWidth(text, AirUi.legacy() ? Math.max(40, width - 20) : 338), width / 2, y, color);
     }
 
     @Override public void onClose() { minecraft.gui.setScreen(parent); }

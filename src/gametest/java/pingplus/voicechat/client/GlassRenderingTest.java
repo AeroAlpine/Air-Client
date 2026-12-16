@@ -12,11 +12,22 @@ import net.minecraft.world.scores.*;
 import net.minecraft.world.scores.criteria.ObjectiveCriteria;
 import net.minecraft.network.chat.numbers.BlankFormat;
 import pingplus.voicechat.client.hud.ScoreboardHud;
+import pingplus.voicechat.client.gui.air.AirUi;
 
 /** Opt-in GPU smoke test: ./gradlew runClientGameTest. Never included in the mod JAR. */
 public final class GlassRenderingTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
+        boolean legacy = context.computeOnClient(client -> AirUi.legacy());
+        try {
+            context.runOnClient(client -> AirUi.setLegacy(true));
+            runLegacyTests(context);
+        } finally {
+            context.runOnClient(client -> AirUi.setLegacy(legacy));
+        }
+    }
+
+    private void runLegacyTests(ClientGameTestContext context) {
         if (Boolean.getBoolean("voicechat.glassBackdropTest")) {
             GlassBackdropGameTest.run(context);
             return;

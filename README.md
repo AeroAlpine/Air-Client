@@ -1,9 +1,5 @@
 <h1 align="center">Air Client</h1>
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/89dae206-827e-4909-95d3-ef8a4218c574" alt="Air Client – Hypixel SkyBlock mod and Fabric client logo" width="720" />
-</p>
-
 <p align="center"><strong>Hypixel SkyBlock macro, Bazaar flipper and AH flipper in one free Fabric client.</strong></p>
 
 <p align="center">
@@ -27,6 +23,7 @@
 <p align="center">
   <a href="https://github.com/AeroAlpine/Air-Client/releases"><strong>Download</strong></a>
   · <a href="https://discord.gg/7PtUe2CThA"><strong>Discord</strong></a>
+  · <a href="#screenshots">Screenshots</a>
   · <a href="#features">Features</a>
   · <a href="#installation">Installation</a>
   · <a href="#hotkeys">Hotkeys</a>
@@ -36,11 +33,16 @@
 **Air Client** is an open-source Minecraft Fabric client for **Hypixel SkyBlock**. It brings a
 **Bazaar flipper**, an **Auction House (AH) flipper**, auto-bidding, lowballing, a combat macro
 with pathfinding, an Experiment Table solver and investment tools together with a full
-client toolkit: ESP, Xray, KillAura, a liquid-glass HUD and built-in voice chat.
+client toolkit: ESP, Xray, KillAura, a customizable HUD and built-in voice chat.
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/6491ab15-b6e2-4656-8b89-96bc15a3435a" alt="Air Client settings menu with SkyBlock flipper and macro controls" width="960" />
-</p>
+## Screenshots
+
+| Standard UI | Impasto UI |
+| :---: | :---: |
+| [![Air Client main menu with the Glacial Refraction background](docs/readme/standard-menu.png)](docs/readme/standard-menu.png) | [![Impasto main menu with oil-painted buttons and a blue and white canvas](docs/readme/impasto-menu.png)](docs/readme/impasto-menu.png) |
+| [![Standard crosshair settings with a live preview and color picker](docs/readme/standard-settings.png)](docs/readme/standard-settings.png) | [![Impasto crosshair settings with painted panels, switches and sliders](docs/readme/impasto-settings.png)](docs/readme/impasto-settings.png) |
+
+Select a screenshot to see it at full size. Switch styles in **Render → Appearance → Impasto UI**.
 
 ## Features
 
@@ -73,7 +75,7 @@ When you allow support purchases, Auto-Buy can spend your SkyBlock coins on extr
 | **Experiment Table solver** | Solves Chronomatron, Ultrasequencer and Superpairs with adjustable click delay. |
 | **Slayer Highlight** | Outlines your slayer boss and its minibosses. |
 | **Etherwarp helper** | Shows where an Etherwarp would land before you use it. |
-| **Visuals** | Hide particles and mob names, glass mob health bars, Bazaar order colors (outbid / best price), player outlines. |
+| **Visuals** | Hide particles and mob names, mob health bars, Bazaar order colors (outbid / best price), player outlines. |
 | **Sessions and breaks** | Session length and automatic breaks for the bots, server restart handling, and bots keep running while the game window is in the background. |
 
 ### Client features
@@ -81,7 +83,7 @@ When you allow support purchases, Auto-Buy can spend your SkyBlock coins on extr
 - **Render:** Mob ESP, Storage ESP, Xray, Fullbright, Hitboxes, projectile preview, Zoom, shoulder cam.
 - **Combat and automation:** KillAura (players and mobs), Auto Tools, Fast Place, hand swap, Force Sneak.
 - **HUD:** drag-and-drop HUD editor, FPS, ping, CPS, speed, keystrokes, coordinates, arraylist, scoreboard, chat, custom crosshair, docked hotbar, Spotify widget.
-- **Liquid glass UI:** glass menus and HUD, custom tint, damage glass effect and weather glass (rain and frost).
+- **Interface** includes solid Air controls and an optional oil-painted Impasto style. Legacy UI retains glass, weather, custom tints and glass damage effects.
 - **Voice chat:** LabyMod voice chat with push-to-talk, noise suppression and per-player volume.
 - **Profiles and updates:** settings profiles and one-click updates from the main menu.
 
@@ -95,11 +97,24 @@ When a newer release is out, the main menu shows an **Update** button. Download 
 
 **Build from source:** with Java 25, run `./gradlew build` (`gradlew.bat build` on Windows). The JAR is written to `build/libs/`.
 
+## Client settings
+
+Open **Client settings** on the title screen or press **Right Shift** in a world.
+Use **Ctrl+F** to search modules and individual settings, **Ctrl+K** for commands,
+**Ctrl+D** to favorite a module, and **Ctrl+Z** to undo a reversible change.
+
+**Background** opens a full-screen gallery with eight artworks. You can also find
+it in **Render → Appearance**. Glacial Refraction is the default. Turn on
+**Impasto UI** to paint the controls and HUD with any wallpaper. Choosing a
+wallpaper leaves this switch unchanged. Choose **Legacy UI**
+to use the original controls, or **New UI** to return. Both use the same module
+settings and profiles. See the [interface guide](docs/CLICKGUI.md) for details.
+
 ## Hotkeys
 
 | Key | Action |
 | --- | --- |
-| **Right Shift** | Settings (Controller Center) |
+| **Right Shift** | Client settings |
 | **G** | HUD editor |
 | **V** | Voice chat menu |
 | **Caps Lock / M** | Push to talk / mute |

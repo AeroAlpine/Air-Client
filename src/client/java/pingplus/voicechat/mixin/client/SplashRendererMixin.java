@@ -34,7 +34,7 @@ public abstract class SplashRendererMixin {
             CallbackInfo ci
     ){
 
-        if (MenuThemeSettings.isDarkMode()) {
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy() || MenuThemeSettings.isDarkMode()) {
             ci.cancel();
             return;
         }

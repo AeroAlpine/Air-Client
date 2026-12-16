@@ -63,7 +63,7 @@ public final class DamageGlassRenderer {
                         .setLayeringTransform(setup.voicechat$layering()).createRenderSetup()));
     }
     public static void begin() {
-        inWorld = true;
+        inWorld = pingplus.voicechat.client.gui.air.AirUi.legacy();
         requested = false;
         current = 0;
     }

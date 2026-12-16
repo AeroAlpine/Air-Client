@@ -19,6 +19,10 @@ public final class GlassLogoRenderer {
 
     public static void draw(GuiGraphicsExtractor graphics, int x, int y, int width, int height, float alpha) {
         if (width <= 0 || height <= 0 || alpha <= 0) return;
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy()) {
+            pingplus.voicechat.client.gui.air.AirIcon.wordmark(graphics,x,y+(height-width/4)/2,width,ARGB.white(alpha));
+            return;
+        }
         if (Minecraft.getInstance().gui.overlay() instanceof LoadingOverlay) {
             graphics.blit(RenderPipelines.GUI_TEXTURED, MARK, x, y, 0, 0, width, height,
                     1707, 924, 1707, 924, ARGB.white(alpha));

@@ -1,4 +1,76 @@
-# ClickGUI
+# Client settings
+
+Choose **Client settings** on the title screen or press **Right Shift** in a world.
+Browse categories on the left, select a module in the middle, and change its settings
+on the right. Click the switch beside a module to toggle it. Right-click a module
+for quick actions. Some features require a world.
+
+## Appearance
+
+Click **Background** on the title screen, use the picture icon in settings, or
+open **Render → Appearance → Background**. Select a thumbnail or use the arrow
+keys. Changes are saved immediately. **Done** and **Esc** both return to the
+previous screen. The default artwork is **Glacial Refraction**.
+
+Turn on **Impasto UI** in **Render → Appearance** or the background gallery to
+give the menus, settings, dialogs and HUD an oil-painted finish. You can also
+find the switch with **Ctrl+K**. It starts off. Artwork and control style are
+independent, so you can keep the standard controls on the Impasto wallpaper
+or use painted controls with any artwork.
+
+**Reduce motion** in Appearance skips transitions and stops wallpaper movement.
+The waveform icon in the header provides the same control.
+
+## Navigation and editing
+
+| Shortcut or control | Action |
+| --- | --- |
+| Ctrl+F | Search module names and settings across categories |
+| Ctrl+K | Open the command palette |
+| Ctrl+D | Add or remove the selected favorite |
+| Ctrl+Z | Undo a reversible edit in the current screen |
+| Up and down | Select a module or menu entry |
+| Tab and Shift+Tab | Move between visible controls |
+| Enter | Activate a focused control or submit a value |
+| Esc | Dismiss a dialog, clear search, or return to the previous screen |
+| Filter icon | Limit results to enabled modules |
+
+Click a number beside a slider for precise entry. Use the two ends of the CPS
+range to change its lower and upper values. To change a shortcut, select its
+key button and press the desired key or mouse button. While recording a
+shortcut, **Esc** clears the binding and **Backspace** cancels the recording.
+
+**Profiles** saves and loads sets of client settings. **All off** asks for
+confirmation and clears the undo history. Undo never replays a game action.
+In the **HUD editor**, drag to move a widget, drag a corner or scroll to
+resize, and right-click to reset. **Ctrl+Z** undoes a layout change.
+
+## Switching interfaces
+
+**Legacy UI** on the title screen or in settings opens the original interface.
+Use **New UI** in either place to return. Both share profiles, module state,
+keybindings, and HUD layout. The selected interface, artwork, Impasto UI, reduced motion,
+favorites, and recent items are stored separately in
+`config/air-interface.properties`. Switching profiles keeps those preferences.
+Legacy retains its own light and dark wallpapers. Only Legacy renders liquid
+glass, weather, album tints, and the glass damage, ripple and death effects.
+Air uses solid HUD panels and optional outlines. The **Panel** and **Outline**
+switches share their visibility settings with the corresponding Legacy widgets.
+
+## Implementation and checks
+
+`AirScreen` uses the bindings in `AirCatalog` and `SkyblockModules`. Shared
+drawing, typography, and input code lives in `client/gui/air`. Regenerate the
+icon atlas and title wordmark with `java tools/AirIcons.java` at the project root.
+Use the JVM option `-Dair.simpleShapes=true` to draw plain controls when
+troubleshooting a graphics driver.
+
+Run `./gradlew --offline runClientGameTest -PairUiTest` to exercise the new
+interface in the Fabric test client. Captures go to
+`build/run/clientGameTest/screenshots`. The logged timing covers CPU extraction
+of the workspace draw commands. It excludes GPU execution and display time.
+
+## Legacy controls
 
 Press **Right Shift** to open the control center. Toggle features directly in
 their category panels, and click the small gear beside a feature for additional

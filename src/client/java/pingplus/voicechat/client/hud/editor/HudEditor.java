@@ -8,6 +8,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.InputWithModifiers;
 import pingplus.voicechat.client.gui.glass.GlassStyle;
+import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.air.AirShapes;
+import pingplus.voicechat.client.gui.air.AirCanvas;
+import com.mojang.blaze3d.platform.cursor.CursorTypes;
 import java.io.IOException;
 import java.util.*;
 import java.util.function.*;
@@ -54,6 +58,12 @@ public final class HudEditor {
     public static void render(GuiGraphicsExtractor g, int mx, int my, float dt, boolean editing) {
         if (!active()) return;
         screenWidth = g.guiWidth(); screenHeight = g.guiHeight();
+        boolean designing = editing && !AirUi.legacy();
+        Entry hovered = designing ? hit(mx,my) : null;
+        if (designing) {
+            AirShapes.grid(g,0,0,screenWidth,screenHeight,0x68101827);
+            g.nextStratum();
+        }
         for (Entry e : ENTRIES.values()) if (e.visible().getAsBoolean()) {
             var b = bounds(e.id(), screenWidth, screenHeight);
             for (Button source : e.controls().get()) source.setFocused(proxy(source, b).isFocused());
@@ -71,6 +81,23 @@ public final class HudEditor {
             if (editing) {
                 g.nextStratum();
                 int x = (int)b.x(), y = (int)b.y(), r = (int)Math.ceil(b.right()), bottom = (int)Math.ceil(b.bottom());
+                if (designing) {
+                    boolean active = selected == null ? hovered == e : e.id().equals(selected);
+                    int edge = active ? AirCanvas.ICE : 0x7daccbf4;
+                    AirShapes.rim(g,x-2,y-2,r-x+4,bottom-y+4,6,edge);
+                    AirShapes.rect(g,r-4,bottom-4,6,6,2,edge);
+                    if (active) {
+                        g.requestCursor(CursorTypes.RESIZE_ALL);
+                        var label=GlassStyle.label(e.label()+"   "+Math.round(b.scale()*100)+"%");
+                        var font=Minecraft.getInstance().font;
+                        int w=font.width(label)+16;
+                        int tx=Math.max(2,Math.min(x,screenWidth-w-2));
+                        int ty=y>23 ? y-22 : Math.min(screenHeight-50,bottom+5);
+                        AirShapes.rect(g,tx,ty,w,17,5,0xfa0b192c);
+                        g.text(font,label,tx+8,ty+4,AirCanvas.ICE,false);
+                    }
+                    continue;
+                }
                 int color = e.id().equals(selected) || b.contains(mx, my) ? GlassStyle.STATUS : 0x889DCBBB;
                 g.fill(x - 1, y - 1, r + 1, y, color); g.fill(x - 1, bottom, r + 1, bottom + 1, color);
                 g.fill(x - 1, y, x, bottom, color); g.fill(r, y, r + 1, bottom, color);
@@ -81,7 +108,7 @@ public final class HudEditor {
                 }
             }
         }
-        if (editing) {
+        if (editing && AirUi.legacy()) {
             var key = pingplus.voicechat.client.VoicechatClient.hudEditorKey();
             String closeKey = key == null ? "Esc" : key.getTranslatedKeyMessage().getString() + " / Esc";
             g.text(Minecraft.getInstance().font, GlassStyle.label(

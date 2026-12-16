@@ -30,6 +30,10 @@ public abstract class GlassGuiRendererMixin {
     private void voicechat$captureBeforeGlass(Supplier<String> label, RenderTarget target,
                                              GpuBufferSlice transforms, int start, int end,
                                              Operation<Void> original) {
+        if (!GlassBackdrop.hasLayers()) {
+            original.call(label, target, transforms, start, end);
+            return;
+        }
         int pendingStart = start;
         for (int i = start; i < end; i++) {
             var textures = ((GlassGuiDrawAccessor) draws.get(i)).voicechat$getTextureSetup();

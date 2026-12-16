@@ -1,5 +1,9 @@
 package com.coflnet.interactions;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.air.AirIcon;
+import pingplus.voicechat.client.gui.air.AirCanvas;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -14,7 +18,7 @@ import pingplus.voicechat.client.gui.glass.GlassStyle;
  * Enter saves, Esc also saves (with the name typed so far) so a recording is never lost by accident;
  * only "Discard" (clicked twice) throws it away.
  */
-final class InteractionNameScreen extends Screen {
+final class InteractionNameScreen extends AirDialog {
     private final InteractionLogger.Recording recording;
     private EditBox name;
     private boolean done;
@@ -27,7 +31,7 @@ final class InteractionNameScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initDialog() {
         panelWidth = Math.min(320, width - 24);
         panelHeight = 118;
         left = (width - panelWidth) / 2;
@@ -44,6 +48,7 @@ final class InteractionNameScreen extends Screen {
                 return super.keyPressed(event);
             }
         });
+        styleField(name);
         name.setMaxLength(80);
         name.setHint(Component.literal("e.g. Villager Interaction, Step 1"));
         name.setValue(before);
@@ -86,16 +91,21 @@ final class InteractionNameScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor g, int mx, int my, float dt) {
-        super.extractBackground(g, mx, my, dt);
-        GlassStyle.surface(g, left, top, panelWidth, panelHeight, 1, .2f);
+    protected void backdrop(GuiGraphicsExtractor g, int mx, int my, float dt) {
+        super.backdrop(g, mx, my, dt);
+        surface(g, left, top, panelWidth, panelHeight, 1, .2f);
+        fieldFrame(name);
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float dt) {
-        super.extractRenderState(g, mx, my, dt);
+    protected void content(GuiGraphicsExtractor g, int mx, int my, float dt) {
+        super.content(g, mx, my, dt);
         g.nextStratum();
-        g.text(font, GlassStyle.label("NAME THIS INTERACTION"), left + 12, top + 10, GlassStyle.TEXT, false);
+        if (AirUi.legacy()) g.text(font, GlassStyle.label("NAME THIS INTERACTION"), left + 12, top + 10, GlassStyle.TEXT, false);
+        else {
+            canvas.icon(AirIcon.BOOK,left+12,top+14,14,AirCanvas.ICE);
+            canvas.text("Name this interaction",left+32,top+14,1.36f,true,AirCanvas.TEXT);
+        }
         long secs = Math.max(0, (recording.endedAt - recording.startedAt) / 1000);
         String summary = secs + " s  ·  " + recording.events.size() + " events  ·  "
                 + recording.guiSnapshots.size() + " GUIs  ·  " + recording.map.size() + " blocks";

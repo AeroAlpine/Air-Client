@@ -107,6 +107,6 @@ public final class GlassPipelines {
     }
 
     // Force registration before Minecraft loads and compiles resource-pack shaders.
-    public static void initialize() {}
+    public static void initialize() { pingplus.voicechat.client.gui.air.AirShapes.initialize(); }
     private GlassPipelines() {}
 }

@@ -4,6 +4,9 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.resources.Identifier;
 import org.spongepowered.asm.mixin.Mixin;
+import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.air.AirWidgets;
+import pingplus.voicechat.client.gui.air.Impasto;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -11,6 +14,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** Remove tiled menu decorations, including those drawn directly by lists and tab headers. */
 @Mixin(GuiGraphicsExtractor.class)
 public abstract class GlassMenuTextureMixin {
+    @Inject(method = "blitSprite(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIIII)V",
+            at = @At("HEAD"), cancellable = true)
+    private void airclient$widget(RenderPipeline pipeline, Identifier id, int x, int y, int width, int height,
+                                  int tint, CallbackInfo ci) {
+        if (!AirUi.legacy() && id.getNamespace().equals("minecraft") &&
+                AirWidgets.sprite((GuiGraphicsExtractor)(Object)this,id.getPath(),x,y,width,height,tint)) ci.cancel();
+    }
+
     @Inject(method = "blit(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIFFIIII)V",
             at = @At("HEAD"), cancellable = true)
     private void transparentMenuTexture(RenderPipeline pipeline, Identifier texture, int x, int y,
@@ -26,7 +37,10 @@ public abstract class GlassMenuTextureMixin {
             default -> 0;
         };
         if (color == 0) return;
-        ((GuiGraphicsExtractor) (Object) this).fill(x, y, x + width, y + height, color);
+        var g=(GuiGraphicsExtractor)(Object)this;
+        if (AirUi.legacy()) g.fill(x, y, x + width, y + height, color);
+        else if (color == 0x30FFFFFF && AirUi.impasto()) Impasto.stroke(g,Impasto.BLUE,x,y,width,height,0xffd7e3ff);
+        else g.fill(x,y,x+width,y+height,color==0x30FFFFFF?0xff263d55:0xd1091425);
         ci.cancel();
     }
 }
