@@ -19,6 +19,10 @@ public abstract class GlassMenuBackgroundMixin {
     @WrapMethod(method = "extractRenderStateWithTooltipAndSubtitles")
     private void extractScreen(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta, Operation<Void> original) {
         MenuBackground.update(mouseX, mouseY, g.guiWidth(), g.guiHeight());
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy()) {
+            original.call(g, mouseX, mouseY, delta);
+            return;
+        }
         var previous = GlassBackdrop.beginScreen();
         try {
             original.call(g, mouseX, mouseY, delta);
@@ -35,7 +39,7 @@ public abstract class GlassMenuBackgroundMixin {
 
     @Inject(method = "extractBlurredBackground", at = @At("HEAD"), cancellable = true)
     private void keepWallpaperSharp(GuiGraphicsExtractor g, CallbackInfo ci) {
-        if (Minecraft.getInstance().level == null) ci.cancel();
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy() || Minecraft.getInstance().level == null) ci.cancel();
     }
 
     @Inject(method = "extractMenuBackground(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
@@ -56,6 +60,10 @@ public abstract class GlassMenuBackgroundMixin {
     @Unique
     private static void menuShade(GuiGraphicsExtractor g, int x, int y, int width, int height) {
         boolean inWorld = Minecraft.getInstance().level != null;
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy()) {
+            g.fillGradient(x,y,x+width,y+height,0x91050b19,0xc9091222);
+            return;
+        }
         g.fillGradient(x, y, x + width, y + height,
                 inWorld ? 0x40101920 : 0x18101920, inWorld ? 0x70101920 : 0x48101920);
     }

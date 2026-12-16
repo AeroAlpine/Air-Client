@@ -1,5 +1,7 @@
 package pingplus.voicechat.client;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -13,14 +15,24 @@ import java.util.*;
 import java.util.function.DoubleConsumer;
 import org.lwjgl.glfw.GLFW;
 //test
-public final class VoiceScreen extends Screen {
+public final class VoiceScreen extends AirDialog {
     private final Screen parent;
     private final VoiceConnection voice;
     private int page;
     private List<Map.Entry<UUID, String>> shown = List.of();
     private KeyMapping pendingKey;
     public VoiceScreen(Screen parent, VoiceConnection voice) { super(Component.literal("LabyMod Voice Chat")); this.parent = parent; this.voice = voice; }
-    @Override protected void init() {
+    @Override protected int preferredHeight() { return 342; }
+
+    @Override protected void backdrop(GuiGraphicsExtractor g,int mx,int my,float dt) {
+        super.backdrop(g,mx,my,dt);
+        if (!AirUi.legacy()) {
+            canvas.surface(width/2-170,0,340,height,12);
+            g.nextStratum();
+        }
+    }
+
+    @Override protected void initDialog() {
         int x = width / 2 - 150;
         var s = voice.settings;
         addRenderableWidget(Button.builder(Component.literal(s.enabled ? "Disable voice" : "Enable voice"), b -> {
@@ -51,7 +63,7 @@ public final class VoiceScreen extends Screen {
         addRenderableWidget(Button.builder(keyLabel(VoicechatClient.muteKey(), "Mute"), b -> {
             pendingKey = VoicechatClient.muteKey(); rebuildWidgets();
         }).bounds(x + 155, 168, 95, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("Reset keys"), b -> {
+        addRenderableWidget(Button.builder(Component.literal(AirUi.legacy() ? "Reset keys" : "Reset"), b -> {
             if (VoicechatClient.openGuiKey() != null) VoicechatClient.openGuiKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_RIGHT_SHIFT));
             if (VoicechatClient.voiceMenuKey() != null) VoicechatClient.voiceMenuKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_V));
             if (VoicechatClient.talkKey() != null) VoicechatClient.talkKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_CAPS_LOCK));
@@ -129,10 +141,20 @@ public final class VoiceScreen extends Screen {
             @Override protected void applyValue() { consumer.accept(min + value * (max - min)); voice.settings.save(); }
         });
     }
-    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, title, width / 2, 12, 0xFFFFFFFF);
-        graphics.centeredText(font, font.plainSubstrByWidth(voice.status, width - 12), width / 2, 30, voice.connected() ? 0xFF80DD99 : 0xFFFFCC80);
+    @Override protected void content(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.content(graphics, mouseX, mouseY, delta);
+        if (AirUi.legacy()) graphics.centeredText(font, title, width / 2, 12, 0xFFFFFFFF);
+        else canvas.center(title.getString(),width/2,16,1.4f,true,0xff88dcff);
+        graphics.centeredText(font, font.plainSubstrByWidth(voice.status, AirUi.legacy() ? width - 12 : 314), width / 2, 30, voice.connected() ? 0xFF80DD99 : 0xFFFFCC80);
+        if (!AirUi.legacy()) {
+            String hint=pendingKey!=null ? "Press a key or mouse button. Esc cancels." : "Select a shortcut to change its key.";
+            canvas.center(hint,width/2,224,1f,false,0xffb5c3d6);
+            if (shown.isEmpty()) {
+                canvas.icon(pingplus.voicechat.client.gui.air.AirIcon.PEOPLE,width/2-9,251,18,0xff82ddff);
+                canvas.center("No nearby voice users",width/2,271,1.08f,false,0xffb5c3d6);
+            }
+            return;
+        }
         graphics.centeredText(font, pendingKey != null ? "Press a key for \"" + pendingKey.getName() + "\"... ESC cancels, click sets mouse button" : "Click a key button, then press a key or mouse button", width / 2, 218, 0xFFBBBBBB);
         if (shown.isEmpty()) graphics.centeredText(font, "No nearby voice users", width / 2, 246, 0xFFAAAAAA);
     }

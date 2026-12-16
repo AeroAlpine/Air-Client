@@ -154,6 +154,18 @@ def updaterJar = tasks.register('updaterJar', Jar) {
 tasks.named('processResources') {
     from(updaterJar) { into 'airclient' }
 }
+// Run the UI-only GPU checks in the isolated Fabric test client with -PairUiTest.
+tasks.named('processGametestResources') {
+    def airOnly = providers.gradleProperty('airUiTest').isPresent()
+    inputs.property('airUiTest', airOnly)
+    if (airOnly) {
+        filesMatching('fabric.mod.json') {
+            filter { line -> line.contains('"fabric-client-gametest"') ?
+                    '    "fabric-client-gametest": ["pingplus.voicechat.client.gui.AirUiGameTest"]' : line }
+        }
+    }
+}
+
 tasks.register('updaterTest', JavaExec) {
     dependsOn voiceTestClasses, clientClasses, updaterClasses
     classpath = sourceSets.voiceTest.runtimeClasspath

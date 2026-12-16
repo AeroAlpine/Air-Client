@@ -16,6 +16,9 @@ import org.slf4j.LoggerFactory;
 import pingplus.voicechat.client.hud.ArraylistHud;
 import pingplus.voicechat.client.hud.ChatHud;
 import pingplus.voicechat.client.gui.ClickGuiScreen;
+import pingplus.voicechat.client.gui.AirScreen;
+import pingplus.voicechat.client.gui.air.AirUi;
+import net.minecraft.client.gui.screens.Screen;
 import pingplus.voicechat.client.hud.CoordinatesHud;
 import pingplus.voicechat.client.hud.FpsHud;
 import pingplus.voicechat.client.hud.PingHud;
@@ -35,6 +38,17 @@ import pingplus.voicechat.client.hud.SpotifyWidget;
  */
 public class VoicechatClient implements ClientModInitializer {
     private static VoiceConnection voiceConnection;
+    private static FpsHud fpsHud;
+    private static CoordinatesHud coordinatesHud;
+    private static ArraylistHud arraylistHud;
+
+    public static Screen controls(Screen parent) {
+        return AirUi.legacy()
+                ? new ClickGuiScreen(fpsHud, openGuiKey, coordinatesHud, arraylistHud).withParent(parent)
+                : new AirScreen(parent, fpsHud, coordinatesHud, arraylistHud);
+    }
+
+    public static Screen voiceMenu(Screen parent) { return new VoiceScreen(parent,voiceConnection); }
     private static KeyMapping openGuiKey;
     private static KeyMapping hudEditorKey;
     private static KeyMapping voiceMenuKey;
@@ -112,8 +126,8 @@ public class VoicechatClient implements ClientModInitializer {
     }
 
     private void initializeClientFeatures() {
-        FpsHud fpsHud = new FpsHud();
-        CoordinatesHud coordinatesHud = new CoordinatesHud();
+        fpsHud = new FpsHud();
+        coordinatesHud = new CoordinatesHud();
         openGuiKey = registerOpenGuiKey();
         hudEditorKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.voicechat.hud_editor", GLFW.GLFW_KEY_G, CLIENT_CATEGORY));
@@ -130,7 +144,7 @@ public class VoicechatClient implements ClientModInitializer {
         shoulderCamKey = registerShoulderCamKey();
         HandSwapFeature handSwap = new HandSwapFeature();
 
-        ArraylistHud arraylistHud = new ArraylistHud(fpsHud, coordinatesHud);
+        arraylistHud = new ArraylistHud(fpsHud, coordinatesHud);
         profiles = new pingplus.voicechat.client.profile.ClientProfiles(
                 net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("voicechat-profiles.properties"),
                 fpsHud, coordinatesHud, arraylistHud);
@@ -186,10 +200,11 @@ public class VoicechatClient implements ClientModInitializer {
                         HudEditor.render(graphics, -100, -100, 0, false);
                 });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            AirUi.retrySave();
             HudMetrics.tick(client);
-            boolean active = client.player != null && (SpotifySettings.enabled() || SpotifySettings.musicGlass());
+            boolean active = client.player != null && (SpotifySettings.enabled() || AirUi.legacy() && SpotifySettings.musicGlass());
             pingplus.voicechat.client.spotify.SpotifyClient.INSTANCE.active(active);
-            pingplus.voicechat.client.spotify.MusicGlass.tick(client.player != null);
+            pingplus.voicechat.client.spotify.MusicGlass.tick(AirUi.legacy() && client.player != null);
             if (!active) pingplus.voicechat.client.hud.SpotifyWidget.INSTANCE.clear();
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
@@ -200,6 +215,7 @@ public class VoicechatClient implements ClientModInitializer {
             handSwap.finish(client);
             PlayerSettings.save();
             HudEditor.finish();
+            AirUi.flush();
             pingplus.voicechat.client.spotify.SpotifyClient.INSTANCE.close();
             pingplus.voicechat.client.hud.SpotifyWidget.INSTANCE.clear();
         });
@@ -225,14 +241,7 @@ public class VoicechatClient implements ClientModInitializer {
             while (openGuiKey != null && openGuiKey.consumeClick()) {
                 // Do not replace inventory, chat, or another mod's screen.
                 if (client.gui.screen() == null && client.player != null) {
-                    client.gui.setScreen(
-                            new ClickGuiScreen(
-                                    fpsHud,
-                                    openGuiKey,
-                                    coordinatesHud,
-                                    arraylistHud
-                            )
-                    );
+                    client.gui.setScreen(controls(null));
                 }
             }
 
@@ -253,7 +262,7 @@ public class VoicechatClient implements ClientModInitializer {
             pingplus.voicechat.client.ShoulderCamFeature.tick(client, shoulderCamKey != null && shoulderCamKey.isDown());
         });
 
-        // Glass health bars above mobs (unlocked with hidden mob names).
+        // Health bars above mobs (unlocked with hidden mob names).
         HudElementRegistry.addLast(
                 Identifier.fromNamespaceAndPath("voicechat", "mob_health_bar"),
                 (graphics, delta) ->

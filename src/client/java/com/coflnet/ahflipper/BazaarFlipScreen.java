@@ -1,5 +1,8 @@
 package com.coflnet.ahflipper;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.glass.GlassButtonRenderer;
 import com.coflnet.flipper.FlipperConfig;
 import com.coflnet.flipper.FlipperMod;
 import com.coflnet.flipper.analysis.BazaarFlipTracker;
@@ -19,7 +22,7 @@ import java.util.Locale;
  * sell price, the numbers in the middle and a coins/hour bar on the right. Uses the Bazaar
  * flipper's own analysis and filters (Bazaar Flips settings in the INVESTMENT tab).
  */
-public final class BazaarFlipScreen extends Screen {
+public final class BazaarFlipScreen extends AirDialog {
     private static final int MAX_PANEL_WIDTH = 600;
     private static final int ROW_HEIGHT = 46;
     private static final int HEADER_HEIGHT = 74;
@@ -48,7 +51,7 @@ public final class BazaarFlipScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initDialog() {
         BazaarFlipTracker.start();
         panelWidth = Math.max(420, Math.min(MAX_PANEL_WIDTH, width - 16));
         int rows = visibleRows();
@@ -107,7 +110,8 @@ public final class BazaarFlipScreen extends Screen {
             @Override
             protected void extractContents(GuiGraphicsExtractor graphics,
                                            int mouseX, int mouseY, float delta) {
-                if (isHoveredOrFocused()) {
+                if (!AirUi.legacy()) GlassButtonRenderer.draw(graphics,this);
+                else if (isHoveredOrFocused()) {
                     graphics.fill(getX(), getY(), getRight(), getBottom(), 0x80555555);
                 }
                 RenderUtils.drawString(graphics, label.get(), getX() + 5, getY() + 5, 0xFFFFFFFF);
@@ -116,8 +120,8 @@ public final class BazaarFlipScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
-        super.extractBackground(context, mouseX, mouseY, delta);
+    protected void backdrop(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
+        super.backdrop(context, mouseX, mouseY, delta);
         BazaarFlipTracker.Snapshot snapshot = BazaarFlipTracker.snapshot();
         FlipperConfig cfg = FlipperMod.CONFIG;
         RenderUtils.drawRoundedRect(context, panelX, panelY, panelWidth, panelHeight, 6, 0xEE0B0B10);

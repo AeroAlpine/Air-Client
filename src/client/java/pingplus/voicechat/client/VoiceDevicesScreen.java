@@ -1,5 +1,7 @@
 package pingplus.voicechat.client;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -9,7 +11,7 @@ import net.minecraft.network.chat.Component;
 import java.util.List;
 
 /** Device changes are staged until Apply, so Cancel leaves the active audio untouched. */
-final class VoiceDevicesScreen extends Screen {
+final class VoiceDevicesScreen extends AirDialog {
     private final Screen parent;
     private final VoiceConnection voice;
     private String input;
@@ -29,7 +31,17 @@ final class VoiceDevicesScreen extends Screen {
         noiseSuppressionEnabled = voice.settings.noiseSuppressionEnabled;
         thresholdDb = voice.settings.microphoneThresholdDb;
     }
-    @Override protected void init() {
+    @Override protected int preferredHeight() { return 285; }
+
+    @Override protected void backdrop(GuiGraphicsExtractor g,int mx,int my,float dt) {
+        super.backdrop(g,mx,my,dt);
+        if (!AirUi.legacy()) {
+            canvas.surface(width/2-170,0,340,height,12);
+            g.nextStratum();
+        }
+    }
+
+    @Override protected void initDialog() {
         inputs = VoiceDevices.available(true); outputs = VoiceDevices.available(false);
         int x = width / 2 - 150;
         addRenderableWidget(Button.builder(label("Input", inputs, input), b -> {
@@ -80,9 +92,10 @@ final class VoiceDevicesScreen extends Screen {
         for (int i = 0; i < choices.size(); i++) if (choices.get(i).id().equals(selected)) return choices.get((i + 1) % choices.size()).id();
         return "";
     }
-    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(font, title, width / 2, 12, 0xFFFFFFFF);
+    @Override protected void content(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.content(graphics, mouseX, mouseY, delta);
+        if (AirUi.legacy()) graphics.centeredText(font, title, width / 2, 12, 0xFFFFFFFF);
+        else canvas.center(title.getString(),width/2,16,1.4f,true,0xff88dcff);
         graphics.centeredText(font, "Higher cutoff blocks more noise; Apply saves changes", width / 2, 28, 0xFFBBBBBB);
         if (inputTest != null) {
             int x = width / 2 - 150;

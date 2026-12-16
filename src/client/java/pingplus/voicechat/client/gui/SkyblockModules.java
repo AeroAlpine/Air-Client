@@ -17,6 +17,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import pingplus.voicechat.client.FollowFeature;
+import pingplus.voicechat.client.gui.air.AirUi;
 import pingplus.voicechat.client.PlayerSettings;
 import pingplus.voicechat.client.VoicechatClient;
 
@@ -194,8 +195,13 @@ final class SkyblockModules {
         Builder panelStyle(String title, BooleanSupplier glass, Runnable flipGlass, BooleanSupplier edges,
                            Runnable flipEdges, BooleanSupplier footer, Runnable flipFooter) {
             group(title);
-            toggle("Glass", "Liquid-glass background instead of a plain dark one.", glass, flipGlass);
-            toggle("Edges", "Light rim around the panel.", edges, flipEdges);
+            if (AirUi.legacy()) {
+                toggle("Glass", "Liquid-glass background instead of a plain dark one.", glass, flipGlass);
+                toggle("Edges", "Light rim around the panel.", edges, flipEdges);
+            } else {
+                toggle("Panel", "Use the interface style for this panel.", glass, flipGlass);
+                toggle("Outline", "Draw a fine border around the panel.", edges, flipEdges);
+            }
             toggle("Footer", "Totals line at the bottom of the panel.", footer, flipFooter);
             return this;
         }
@@ -271,7 +277,7 @@ final class SkyblockModules {
                         () -> PlayerSettings.hideParticles, () -> PlayerSettings.hideParticles = !PlayerSettings.hideParticles)
                 .toggle("Hide mob names", "Hides the floating name and health tags of mobs.",
                         () -> PlayerSettings.hideMobNames, () -> PlayerSettings.hideMobNames = !PlayerSettings.hideMobNames)
-                .toggle("Mob health bar", "Small glass health bar above mobs. Only while mob names are hidden.",
+                .toggle("Mob health bar", "Show health above mobs while their names are hidden.",
                         () -> PlayerSettings.mobHealthBar, () -> PlayerSettings.mobHealthBar = !PlayerSettings.mobHealthBar)
                 .slider("Health bar opacity", "How see-through the mob health bars are.", 0, 100, 5, "%",
                         () -> PlayerSettings.mobBarOpacity * 100.0, v -> PlayerSettings.mobBarOpacity = (float) (v / 100.0))
@@ -781,7 +787,7 @@ final class SkyblockModules {
         var ah = AhFlipperMod.CONFIG;
         FlipperConfig fc = FlipperMod.CONFIG;
         var lb = LowballingMod.CONFIG;
-        return new Module("panels", "Panel Style", "Look of the bots' on-screen panels: glass, edges and footer.",
+        return new Module("panels", "Panel Style", "Choose backgrounds, borders and totals for each panel.",
                 Section.GENERAL, () -> new ItemStack(Items.GLASS_PANE), null, null, b -> b
                 .panelStyle("Combat", () -> PlayerSettings.combatPanelGlass, () -> PlayerSettings.combatPanelGlass = !PlayerSettings.combatPanelGlass,
                         () -> PlayerSettings.combatPanelEdges, () -> PlayerSettings.combatPanelEdges = !PlayerSettings.combatPanelEdges,

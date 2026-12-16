@@ -12,6 +12,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import pingplus.voicechat.client.PlayerSettings;
 import pingplus.voicechat.client.gui.glass.GlassButtonRenderer;
+import pingplus.voicechat.client.gui.air.*;
 
 /** macOS-style dock hotbar: the selected slot magnifies and pushes its neighbors apart. */
 public final class HotbarDock {
@@ -163,8 +164,8 @@ public final class HotbarDock {
         if (i < 9) {
             applyScale(g, pos[i], height - 3, s);
             if (i == selected && PlayerSettings.dockFrames) {
-                if (PlayerSettings.dockGlassFrame) {
-                    drawGlassFrame(g, Math.round(pos[i] - 12), height - 23);
+                if (!AirUi.legacy() || PlayerSettings.dockGlassFrame) {
+                    drawFrame(g, Math.round(pos[i] - 12), height - 23);
                 } else {
                     g.blitSprite(RenderPipelines.GUI_TEXTURED, HOTBAR_FRAME, 182, 22, 1 + i * SLOT, 0,
                             Math.round(pos[i] - 10), height - 22, 20, 22);
@@ -174,7 +175,7 @@ public final class HotbarDock {
             drawItem(g, client, dt, inventory.getItem(i), Math.round(pos[i] - 8), itemY, i + 1, player);
             g.pose().popMatrix();
         } else if (!offhand.isEmpty()) {
-            if (!PlayerSettings.dockGlassFrame) {
+            if (AirUi.legacy() && !PlayerSettings.dockGlassFrame) {
                 float spriteCenter = pos[i] + (arm == HumanoidArm.LEFT ? 3.5f : -3.5f);
                 applyScale(g, spriteCenter, height + 1, s);
                 if (arm == HumanoidArm.LEFT) {
@@ -185,17 +186,25 @@ public final class HotbarDock {
                 g.pose().popMatrix();
             }
             applyScale(g, pos[i], height - 3, s);
-            if (PlayerSettings.dockGlassFrame && PlayerSettings.dockFrames) {
-                drawGlassFrame(g, Math.round(pos[i] - 12), height - 23);
+            if ((!AirUi.legacy() || PlayerSettings.dockGlassFrame) && PlayerSettings.dockFrames) {
+                drawFrame(g, Math.round(pos[i] - 12), height - 23);
             }
             drawItem(g, client, dt, offhand, Math.round(pos[i] - 8), itemY, 10, player);
             g.pose().popMatrix();
         }
     }
 
-    private static void drawGlassFrame(GuiGraphicsExtractor g, int x, int y) {
+    private static void drawFrame(GuiGraphicsExtractor g, int x, int y) {
         g.nextStratum();
-        GlassButtonRenderer.drawHudFrame(g, x, y, 24, 23, 0.96f);
+        if (AirUi.legacy()) GlassButtonRenderer.drawHudFrame(g, x, y, 24, 23, 0.96f);
+        else if (AirUi.impasto()) {
+            Impasto.stroke(g,Impasto.BLUE,x,y,24,23,0xffffffff);
+            Impasto.stroke(g,Impasto.WHITE,x+1,y+20,22,2,0xffffffff);
+        } else {
+            AirShapes.rect(g,x+1,y+1,22,21,5,0xff1a3b54);
+            AirShapes.rim(g,x+1,y+1,22,21,5,AirCanvas.ICE);
+            AirShapes.rect(g,x+7,y+20,10,1,1,AirCanvas.ICE);
+        }
         g.nextStratum();
     }
 

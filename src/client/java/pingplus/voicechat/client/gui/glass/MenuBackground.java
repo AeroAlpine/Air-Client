@@ -2,6 +2,7 @@ package pingplus.voicechat.client.gui.glass;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
+import pingplus.voicechat.client.gui.air.AirUi;
 
 /** One continuous, cursor-driven backdrop shared by menus and loading screens. */
 public final class MenuBackground {
@@ -12,6 +13,7 @@ public final class MenuBackground {
     private static long lastFrameTime;
 
     public static void update(int cursorX, int cursorY, int width, int height) {
+        if (!AirUi.legacy() && AirUi.reduced()) { mouseX = mouseY = 0; return; }
         long now = System.nanoTime();
         double seconds = lastFrameTime == 0 ? 0
                 : Math.clamp((now - lastFrameTime) / 1_000_000_000.0, 0.0, 0.1);
@@ -28,14 +30,16 @@ public final class MenuBackground {
     }
 
     public static void drawWallpaper(GuiGraphicsExtractor graphics) {
-        var background = MenuThemeSettings.background();
+        var background = AirUi.legacy() ? MenuThemeSettings.background() : AirUi.background().image;
         int width = graphics.guiWidth(), height = graphics.guiHeight();
         int imageWidth = background.width(), imageHeight = background.height();
         // Overscan keeps the texture edges covered at every cursor position and aspect ratio.
         double scale = Math.max(width / (double) imageWidth, height / (double) imageHeight) * ZOOM;
         int drawWidth = (int) Math.ceil(imageWidth * scale);
         int drawHeight = (int) Math.ceil(imageHeight * scale);
+        // Preserve the quiet left edge of the paintings when the window is narrow.
         double marginX = (drawWidth - width) / 2.0;
+        if (!AirUi.legacy()) marginX = Math.min(marginX, width * .06);
         double marginY = (drawHeight - height) / 2.0;
         double offsetX = mouseX * Math.min(width * MOUSE_MOVEMENT, Math.max(0, marginX - 1));
         double offsetY = mouseY * Math.min(height * MOUSE_MOVEMENT, Math.max(0, marginY - 1));

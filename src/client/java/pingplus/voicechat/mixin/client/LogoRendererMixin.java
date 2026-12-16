@@ -28,6 +28,13 @@ public abstract class LogoRendererMixin {
             int heightOffset,
             CallbackInfo ci
     ) {
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy()) {
+            int w=Math.min(220,width-20);
+            if (w>0) pingplus.voicechat.client.gui.air.AirIcon.wordmark(graphics,(width-w)/2,Math.max(0,heightOffset-8),
+                    w,ARGB.white(keepLogoThroughFade()?1:alpha));
+            ci.cancel();
+            return;
+        }
         var logo = MenuThemeSettings.logo();
         int textureWidth = logo.width();
         int textureHeight = logo.height();

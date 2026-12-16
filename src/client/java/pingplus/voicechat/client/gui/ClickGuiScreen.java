@@ -73,6 +73,13 @@ public final class  ClickGuiScreen extends Screen {
     private Button optionsClose;
     private Button allOff;
     private Button profiles;
+    private Button newUi;
+    private Screen parent;
+
+    public ClickGuiScreen withParent(Screen parent) {
+        this.parent = parent;
+        return this;
+    }
     private int optionsX, optionsY, optionsWidth, optionsHeight, optionsScroll, optionsMaxScroll;
     private boolean draggingOptions;
     private int scroll, maxScroll, panelWidth;
@@ -116,6 +123,11 @@ public final class  ClickGuiScreen extends Screen {
             }
         });
         profiles.setTooltip(Tooltip.create(Component.literal("Save, load, rename and delete settings profiles.")));
+        newUi = addRenderableWidget(Button.builder(Component.literal("New UI"), b -> {
+            PlayerSettings.save();
+            pingplus.voicechat.client.gui.air.AirUi.setLegacy(false);
+            minecraft.gui.setScreen(VoicechatClient.controls(parent));
+        }).bounds(canvasWidth-312,7,62,18).build());
         int columns = Math.clamp((canvasWidth-16)/148,2,4);
         panelWidth = Math.min(140, (canvasWidth-24-(columns-1)*8)/columns);
         int startX = 16;
@@ -1294,6 +1306,7 @@ public final class  ClickGuiScreen extends Screen {
         for (Entry e : entries) e.widget.active = false;
         allOff.active = false;
         profiles.active = false;
+        newUi.active = false;
         for (OptionEntry e : panel.entries) {
             if (!(e.widget instanceof EditBox) || e.widget instanceof MobNameBox) e.widget.setWidth(optionsWidth-20);
             addRenderableWidget(e.widget);
@@ -1646,6 +1659,8 @@ public final class  ClickGuiScreen extends Screen {
         text(g,"UNTITLED",16,13,GlassStyle.TEXT);text(g,"/  CONTROL CENTER  \u00b7  INVEST",74,13,GlassStyle.MUTED);
         allOff.setAlpha(opacity);
         allOff.extractRenderState(g,mx,my,dt);
+        newUi.setAlpha(opacity);
+        newUi.extractRenderState(g,mx,my,dt);
         profiles.setAlpha(opacity);
         profiles.extractRenderState(g,mx,my,dt);
         text(g,"ESC  /  CLOSE",canvasWidth-78,13,GlassStyle.MUTED);
@@ -1738,6 +1753,7 @@ public final class  ClickGuiScreen extends Screen {
         if(e.y()<26){
             if(allOff.mouseClicked(e,twice))return true;
             if(profiles.mouseClicked(e,twice))return true;
+            if(newUi.mouseClicked(e,twice))return true;
             if(e.x()>canvasWidth-85)onClose();
             return true;
         }
@@ -1806,7 +1822,7 @@ public final class  ClickGuiScreen extends Screen {
         if(openOptions!=null && e.key()==GLFW.GLFW_KEY_ESCAPE){closeOptions();return true;}
         if(openGuiKey != null && openGuiKey.matches(e)){onClose();return true;}
         boolean handled=super.keyPressed(e);
-        if(getFocused()!=allOff && getFocused()!=profiles && getFocused() instanceof AbstractWidget w){
+        if(getFocused()!=allOff && getFocused()!=profiles && getFocused()!=newUi && getFocused() instanceof AbstractWidget w){
             if(openOptions!=null){
                 if(w.getY()<optionsY+26)optionsScroll=Math.max(0,optionsScroll+w.getY()-(optionsY+26));
                 if(w.getBottom()>optionsY+optionsHeight-8)optionsScroll=Math.min(optionsMaxScroll,optionsScroll+w.getBottom()-(optionsY+optionsHeight-8));
@@ -1821,7 +1837,7 @@ public final class  ClickGuiScreen extends Screen {
     }
     @Override public boolean isPauseScreen(){return false;}
     @Override public void onClose(){if(closing==0){PlayerSettings.save();closing=System.nanoTime();}}
-    @Override public void tick(){if(closing!=0&&System.nanoTime()-closing>=160_000_000L)minecraft.gui.setScreen(null);}
+    @Override public void tick(){if(closing!=0&&System.nanoTime()-closing>=160_000_000L)minecraft.gui.setScreen(parent);}
 
     private static final class Category {
         final String title,subtitle;int x,y,content;

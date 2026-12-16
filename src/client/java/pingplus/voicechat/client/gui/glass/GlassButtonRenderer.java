@@ -8,6 +8,8 @@ import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.render.TextureSetup;
 import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
 import org.joml.Matrix3x2f;
+import pingplus.voicechat.client.gui.air.AirWidgets;
+import pingplus.voicechat.client.gui.air.AirUi;
 
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -18,6 +20,7 @@ public final class GlassButtonRenderer {
     private static final int SHADOW_PADDING = 3;
 
     public static void draw(GuiGraphicsExtractor graphics, AbstractWidget button) {
+        if (!AirUi.legacy()) { AirWidgets.button(graphics,button); return; }
         if (button.getWidth() <= 0 || button.getHeight() <= 0 || button.getAlpha() <= 0) return;
         Hover hover = HOVERS.computeIfAbsent(button, key -> new Hover());
         long now = System.nanoTime();
@@ -36,6 +39,10 @@ public final class GlassButtonRenderer {
 
     public static void drawHudRect(GuiGraphicsExtractor graphics, int x, int y, int width, int height, int data,
                                    boolean square, boolean edges) {
+        if (!AirUi.legacy()) {
+            AirWidgets.hud(graphics,x,y,width,height,(data>>>24)/255f,((data>>>16)&255)/255f,square,edges);
+            return;
+        }
         drawShape(graphics, x, y, width, height, data, GlassPipelines.hud(edges), square);
     }
 
@@ -68,7 +75,7 @@ public final class GlassButtonRenderer {
 
     private static void drawShape(GuiGraphicsExtractor graphics, int x, int y, int width, int height, int data,
                                   RenderPipeline pipeline, boolean square) {
-        if (width <= 0 || height <= 0) return;
+        if (!AirUi.legacy() || width <= 0 || height <= 0) return;
         float opacity = (data >>> 24) / 255f;
         boolean frame = pipeline == GlassPipelines.HUD_FRAME;
         if (net.minecraft.client.Minecraft.getInstance().gui.overlay() instanceof net.minecraft.client.gui.screens.LoadingOverlay) {

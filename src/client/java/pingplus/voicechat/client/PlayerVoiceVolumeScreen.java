@@ -1,5 +1,7 @@
 package pingplus.voicechat.client;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
 import java.util.UUID;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -9,7 +11,7 @@ import net.minecraft.network.chat.Component;
 import pingplus.voicechat.client.gui.glass.GlassStyle;
 
 /** A compact, non-pausing editor for the same per-player gain used by the voice menu. */
-public final class PlayerVoiceVolumeScreen extends Screen {
+public final class PlayerVoiceVolumeScreen extends AirDialog {
     private static final int HEIGHT = 128;
     private final UUID playerId;
     private final Component playerName;
@@ -25,7 +27,7 @@ public final class PlayerVoiceVolumeScreen extends Screen {
         this.settings = settings;
     }
 
-    @Override protected void init() {
+    @Override protected void initDialog() {
         panelWidth = Math.min(240, width - 16);
         panelX = (width - panelWidth) / 2;
         panelY = Math.max(8, (height - HEIGHT) / 2);
@@ -59,16 +61,16 @@ public final class PlayerVoiceVolumeScreen extends Screen {
         }
     }
 
-    @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        graphics.fill(0, 0, width, height, 0x30000000);
+    @Override protected void backdrop(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        if (AirUi.legacy()) graphics.fill(0, 0, width, height, 0x30000000);
     }
-    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        GlassStyle.surface(graphics, panelX, panelY, panelWidth, HEIGHT, .94f, .12f);
+    @Override protected void content(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        surface(graphics, panelX, panelY, panelWidth, HEIGHT, .94f, .12f);
         graphics.nextStratum();
         graphics.centeredText(font, title, width / 2, panelY + 12, GlassStyle.TEXT);
         graphics.centeredText(font, GlassStyle.label(font.plainSubstrByWidth(playerName.getString(), panelWidth - 24)),
                 width / 2, panelY + 28, GlassStyle.MUTED);
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
+        super.content(graphics, mouseX, mouseY, delta);
     }
     @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { minecraft.gui.setScreen(null); }

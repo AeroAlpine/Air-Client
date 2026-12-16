@@ -31,6 +31,9 @@ public final class GlassBackdrop {
 
     public static void endScreen(Layer previous) { EXTRACTING.set(previous); }
 
+    /** No allocated targets in Air. beginFrame retires the final legacy frame on a live switch. */
+    public static boolean hasLayers() { return HUD.scene != null || SCREEN.scene != null; }
+
     public static void beginFrame(RenderTarget target) {
         HUD.beginFrame(target);
         SCREEN.beginFrame(target);

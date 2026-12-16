@@ -1,6 +1,12 @@
 package com.coflnet.gui;
 
 import net.minecraft.client.Minecraft;
+import com.coflnet.gui.cofl.CoflColConfig;
+import com.coflnet.gui.tfm.TfmColConfig;
+import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirShapes;
+import pingplus.voicechat.client.gui.air.AirCanvas;
 import net.minecraft.client.Camera;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -36,6 +42,15 @@ public class RenderUtils {
 
     //draws an outlined rectangle with a given color and size and a given line width
     public static void drawRectOutline(GuiGraphicsExtractor context, int x, int y, int width, int height, float lineWidth, int fillCol, int lineCol) {
+        if (!AirUi.legacy() && lineCol == TfmColConfig.BORDER) {
+            if (fillCol == TfmColConfig.BACKGROUND_PRIMARY)
+                AirShapes.panel(context,x,y,width,height,10,AirCanvas.PANEL);
+            else {
+                AirShapes.rect(context,x,y,width,height,5,fillCol);
+                AirShapes.rim(context,x,y,width,height,5,AirCanvas.LINE);
+            }
+            return;
+        }
         drawRect(context, x, y, width, height, lineCol);
         drawRect(context, x + lineWidth, y + lineWidth, width - lineWidth * 2, height - lineWidth * 2, fillCol);
     }
@@ -144,6 +159,16 @@ public class RenderUtils {
 
     //draws a rounded rectangle with a given radius and color and size
     public static void drawRoundedRect(GuiGraphicsExtractor context, int x, int y, int width, int height, int radius, @NotNull int color) {
+        if (!AirUi.legacy()) {
+            switch (color) {
+                case 0xEE0B0B10, CoflColConfig.BACKGROUND_PRIMARY ->
+                        AirShapes.panel(context,x,y,width,height,11,AirCanvas.PANEL);
+                case 0xFF1B1B24, CoflColConfig.BACKGROUND_SECONDARY ->
+                        AirShapes.rect(context,x,y,width,height,6,0xe51b2c43);
+                default -> AirShapes.rect(context,x,y,width,height,radius,color);
+            }
+            return;
+        }
         //draw the two rectangles
         drawRect(context, x + radius, y, width - radius * 2, height, color);
         drawRect(context, x, y + radius, radius, height - radius * 2, color);
@@ -185,10 +210,18 @@ public class RenderUtils {
 
 
     public static void drawString(GuiGraphicsExtractor context, String text, int x, int y, int color) {
+        if (!AirUi.legacy() && Minecraft.getInstance().gui.screen() instanceof AirDialog && text.startsWith("§8")) {
+            context.text(textRenderer,text.substring(2),x,y,AirCanvas.MUTED,false);
+            return;
+        }
         context.text(textRenderer, text, x, y, color, false);
     }
 
     public static void drawStringWithShadow(GuiGraphicsExtractor context, String text, int x, int y, int color) {
+        if (!AirUi.legacy() && text.startsWith("§6") && Minecraft.getInstance().gui.screen() instanceof AirDialog) {
+            context.text(textRenderer,text.substring(2),x,y,AirCanvas.ICE,false);
+            return;
+        }
         context.text(textRenderer, text, x, y, color, true);
     }
 

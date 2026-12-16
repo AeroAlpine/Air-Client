@@ -12,10 +12,10 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
 import pingplus.voicechat.client.PlayerSettings;
 import pingplus.voicechat.client.gui.glass.GlassButtonRenderer;
+import pingplus.voicechat.client.gui.air.*;
 import pingplus.voicechat.client.slayer.SlayerOutlineRenderer;
 
-// Uniform glossy boss bar above mobs: soft blue gradient with a water-like
-// animated interior, glow halo and moving shine. Same design for every boss.
+// Use the active theme's progress indicator above mobs.
 // The bar width scales with perspective (1/distance), exactly like the mob
 // appears to shrink, and fades out beyond 20 blocks. The bar height is
 // boss-specific and untouched. The fill follows the mob's HP.
@@ -106,9 +106,11 @@ public final class MobHealthBarRenderer {
         int x = (int) (cx - w / 2.0);
         int y = (int) cy;
 
-        // Only the inner blue water fill, no grey track behind it.
         int fillWidth = Math.max(0, Math.round(Math.clamp(anim.fill(), 0, 1) * w));
-        if (fillWidth > 0) {
+        if (!AirUi.legacy()) {
+            AirWidgets.progress(graphics,x,y,w,h,AirCanvas.alpha(0xff102134,opacity));
+            AirWidgets.progress(graphics,x,y,fillWidth,h,AirCanvas.alpha(AirCanvas.ICE,opacity));
+        } else if (fillWidth > 0) {
             GlassButtonRenderer.bossBar(graphics, x, y, fillWidth, h, true, phase, opacity);
         }
     }

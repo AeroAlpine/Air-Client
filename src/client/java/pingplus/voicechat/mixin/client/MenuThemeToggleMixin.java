@@ -18,6 +18,7 @@ public abstract class MenuThemeToggleMixin extends Screen {
 
     @Inject(method = "init", at = @At("TAIL"))
     private void voicechat$addThemeToggle(CallbackInfo ci) {
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy()) return;
         addRenderableWidget(Button.builder(voicechat$themeLabel(), button -> {
             boolean saved = MenuThemeSettings.setDarkMode(!MenuThemeSettings.isDarkMode());
             button.setMessage(voicechat$themeLabel());

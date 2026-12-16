@@ -39,6 +39,7 @@ public final class WeatherGlass {
     }
 
     public static void draw(GuiGraphicsExtractor g, int x, int y, int width, int height, float opacity, boolean square, int shape) {
+        if (!pingplus.voicechat.client.gui.air.AirUi.legacy()) return;
         var material = amounts();
         if (height < 6 || opacity <= 0 || Math.max(material.rain(), material.frost()) < .004) return;
         int packed = (Math.round(Math.clamp(opacity, 0, 1) * 255) << 24)

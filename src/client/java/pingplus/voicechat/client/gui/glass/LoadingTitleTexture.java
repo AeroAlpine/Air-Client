@@ -13,10 +13,12 @@ import java.io.IOException;
 public final class LoadingTitleTexture extends ReloadableTexture {
     public static final Identifier ID = Identifier.fromNamespaceAndPath("voicechat", "textures/gui/loading_title.png");
 
-    public LoadingTitleTexture() { super(ID); }
+    private final Identifier source;
+    public LoadingTitleTexture() { this(ID); }
+    public LoadingTitleTexture(Identifier source) { super(source); this.source = source; }
 
     @Override public TextureContents loadContents(ResourceManager resources) throws IOException {
-        try (var stream = LoadingTitleTexture.class.getResourceAsStream("/assets/voicechat/textures/gui/loading_title.png")) {
+        try (var stream = LoadingTitleTexture.class.getResourceAsStream("/assets/voicechat/" + source.getPath())) {
             if (stream == null) throw new IOException("Missing bundled loading title");
             return new TextureContents(NativeImage.read(stream),
                     new TextureMetadataSection(true, true, MipmapStrategy.MEAN, 0));

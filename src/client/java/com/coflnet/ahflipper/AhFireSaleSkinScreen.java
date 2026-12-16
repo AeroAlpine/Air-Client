@@ -1,5 +1,8 @@
 package com.coflnet.ahflipper;
 
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.glass.GlassButtonRenderer;
 import com.coflnet.flipper.trading.ScreenUtil;
 import com.coflnet.gui.RenderUtils;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -12,7 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-public final class AhFireSaleSkinScreen extends Screen {
+public final class AhFireSaleSkinScreen extends AirDialog {
     public enum Mode {
         SCAN, BACKTEST, COMPS
     }
@@ -51,7 +54,7 @@ public final class AhFireSaleSkinScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initDialog() {
         panelWidth = Math.max(460, Math.min(MAX_PANEL_WIDTH, width - 16));
         int rows = visibleRows();
         panelHeight = HEADER_HEIGHT + rows * ROW_HEIGHT + FOOTER_HEIGHT;
@@ -136,7 +139,8 @@ public final class AhFireSaleSkinScreen extends Screen {
             @Override
             protected void extractContents(GuiGraphicsExtractor graphics,
                                            int mouseX, int mouseY, float delta) {
-                if (isHoveredOrFocused()) {
+                if (!AirUi.legacy()) GlassButtonRenderer.draw(graphics,this);
+                else if (isHoveredOrFocused()) {
                     graphics.fill(getX(), getY(), getRight(), getBottom(), 0x80555555);
                 }
                 RenderUtils.drawString(graphics, label, getX() + 5, getY() + 5, 0xFFFFFFFF);
@@ -145,8 +149,8 @@ public final class AhFireSaleSkinScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
-        super.extractBackground(context, mouseX, mouseY, delta);
+    protected void backdrop(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
+        super.backdrop(context, mouseX, mouseY, delta);
         RenderUtils.drawRoundedRect(context, panelX, panelY, panelWidth, panelHeight,
                 6, 0xEE0B0B10);
         RenderUtils.drawRoundedRect(context, panelX + 6, panelY + 6,

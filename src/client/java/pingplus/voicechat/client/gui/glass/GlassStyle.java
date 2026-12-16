@@ -1,6 +1,9 @@
 package pingplus.voicechat.client.gui.glass;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import pingplus.voicechat.client.gui.air.AirCanvas;
+import pingplus.voicechat.client.gui.air.AirDialog;
+import pingplus.voicechat.client.gui.air.AirUi;
 
 /** Shared palette and resource-independent geometry, also safe during a resource reload. */
 public final class GlassStyle {
@@ -42,6 +45,12 @@ public final class GlassStyle {
     }
     /** The UI font style that is sharp at the current text scale. */
     public static net.minecraft.network.chat.Style font() {
+        if (!AirUi.legacy()) {
+            var client = net.minecraft.client.Minecraft.getInstance();
+            if (client.options.forceUnicodeFont().get()) return net.minecraft.network.chat.Style.EMPTY;
+            float scale = client.gui != null && client.gui.screen() instanceof AirDialog dialog ? dialog.scale() : 1;
+            return AirCanvas.style(textScale > 0 ? textScale : guiScale()*scale);
+        }
         return STYLES[nearest(textScale > 0 ? textScale : guiScale())];
     }
     /** Font id for text drawn at {@code physical} screen pixels per GUI unit. */
@@ -64,6 +73,10 @@ public final class GlassStyle {
         return (Math.round((color >>> 24) * Math.clamp(alpha, 0, 1)) << 24) | (color & 0xFFFFFF);
     }
     public static void round(GuiGraphicsExtractor g, int x, int y, int w, int h, int r, int color) {
+        if (!AirUi.legacy()) {
+            pingplus.voicechat.client.gui.air.AirShapes.rect(g,x,y,w,h,r,color);
+            return;
+        }
         r = (int)Math.round(r * GlassCornerSettings.getScale());
         roundExact(g,x,y,w,h,r,color);
     }
@@ -94,6 +107,10 @@ public final class GlassStyle {
         surface(g, x, y, w, h, opacity, light, true);
     }
     public static void surface(GuiGraphicsExtractor g, int x, int y, int w, int h, float opacity, float light, boolean edges) {
+        if (!AirUi.legacy()) {
+            pingplus.voicechat.client.gui.air.AirWidgets.hud(g,x,y,w,h,opacity,light,false,edges);
+            return;
+        }
         GlassButtonRenderer.drawHudRect(g, x, y, w, h,
                 (Math.round(opacity * 255) << 24) | (Math.round(light * 255) << 16) | 0xFF00, false, edges);
     }

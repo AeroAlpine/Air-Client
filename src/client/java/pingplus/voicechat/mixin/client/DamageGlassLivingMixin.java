@@ -17,12 +17,21 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import pingplus.voicechat.client.damageglass.*;
+import pingplus.voicechat.client.gui.air.AirUi;
 
 @Mixin(LivingEntityRenderer.class)
 public abstract class DamageGlassLivingMixin {
     @Unique private static final java.util.Map<LivingEntity, DamageGlassTiming.Envelope> voicechat$envelopes = new java.util.WeakHashMap<>();
     @Inject(method = "extractRenderState(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V", at = @At("TAIL"))
     private void voicechat$hurtState(LivingEntity entity, LivingEntityRenderState state, float partial, CallbackInfo ci) {
+        var glassState = (DamageGlassState) state;
+        glassState.voicechat$impactCenter(0);
+        if (!AirUi.legacy()) {
+            // Render states may be reused across modes.
+            glassState.voicechat$damageGlass(0);
+            if (!voicechat$envelopes.isEmpty()) voicechat$envelopes.clear();
+            return;
+        }
         var client = Minecraft.getInstance();
         boolean eligible = DamageGlassTiming.eligible(DamageGlassSettings.enabled() || DamageGlassSettings.impactRipple(), DamageGlassSettings.players(),
                 DamageGlassSettings.mobs(), entity instanceof Player, entity instanceof Mob,
@@ -37,8 +46,6 @@ public abstract class DamageGlassLivingMixin {
             packed = voicechat$envelopes.computeIfAbsent(entity, ignored -> new DamageGlassTiming.Envelope())
                     .update(entity.hurtTime, entity.hurtDuration, partial);
         } else voicechat$envelopes.remove(entity);
-        var glassState = (DamageGlassState) state;
-        glassState.voicechat$impactCenter(0);
         if (!entity.isAlive()) {
             // Dead entities: mirror statue first, then the model is hidden while the liquid blob takes over.
             int phase = DeathGlassMelt.phase(entity);
@@ -65,6 +72,10 @@ public abstract class DamageGlassLivingMixin {
     @WrapMethod(method = "submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V")
     private void voicechat$glassScope(LivingEntityRenderState state, PoseStack pose, SubmitNodeCollector collector,
                                      CameraRenderState camera, Operation<Void> original) {
+        if (!AirUi.legacy()) {
+            original.call(state,pose,collector,camera);
+            return;
+        }
         int previous = DamageGlassRenderer.current;
         int previousCenter = DamageGlassRenderer.impactCenter;
         int packed = DamageGlassRenderer.inWorld ? ((DamageGlassState) state).voicechat$damageGlass() : 0;

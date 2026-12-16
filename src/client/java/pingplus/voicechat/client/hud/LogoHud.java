@@ -5,6 +5,8 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import pingplus.voicechat.client.gui.glass.GlassStyle;
+import pingplus.voicechat.client.gui.air.AirIcon;
+import pingplus.voicechat.client.gui.air.AirUi;
 
 import java.io.IOException;
 import java.nio.file.*;
@@ -40,6 +42,10 @@ public final class LogoHud {
         if (glass) {
             GlassStyle.surface(g, 0, 0, WIDTH, HEIGHT, .88f, .12f, edges);
             g.nextStratum();
+        }
+        if (!AirUi.legacy()) {
+            AirIcon.wordmark(g,6,16,WIDTH-12,0xffffffff);
+            return;
         }
         // Render at half the source size, keeping the exact aspect ratio and alpha.
         g.pose().pushMatrix();
