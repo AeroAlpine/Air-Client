@@ -54,8 +54,7 @@ public final class SpotifyWidget {
         g.nextStratum(); GlassStyle.surface(g, x, y, width, HEIGHT, .92f, .1f, SpotifySettings.edges()); g.nextStratum();
         text(g, "SPOTIFY", x + 10, y + 8, 80, GlassStyle.STATUS);
         GlassStyle.round(g, x + 10, y + 26, 32, 32, 5, 0x553D685B);
-        if (hasArt) g.blit(RenderPipelines.GUI_TEXTURED, ART, x + 10, y + 26, 0, 0, 32, 32, imageWidth, imageHeight, imageWidth, imageHeight);
-        else text(g, "♪", x + 20, y + 37, 20, GlassStyle.MUTED);
+        if (!cover(g,x+10,y+26,32)) text(g, "♪", x + 20, y + 37, 20, GlassStyle.MUTED);
         text(g, track == null ? "Your music, here" : track.title(), x + 50, y + 27, width - 60, GlassStyle.TEXT);
         text(g, track == null ? state.message() : track.artist(), x + 50, y + 41, width - 60, GlassStyle.MUTED);
         long position = track == null ? 0 : track.position(System.nanoTime());
@@ -67,6 +66,10 @@ public final class SpotifyWidget {
             button.setTooltip(Tooltip.create(Component.literal(button.getMessage().getString() + " • " + state.message())));
             button.extractRenderState(g, editing ? mx : -100, editing ? my : -100, dt);
         }
+    }
+    public boolean cover(GuiGraphicsExtractor g,int x,int y,int size) {
+        if (hasArt) g.blit(RenderPipelines.GUI_TEXTURED,ART,x,y,0,0,size,size,imageWidth,imageHeight,imageWidth,imageHeight);
+        return hasArt;
     }
     private void text(GuiGraphicsExtractor g, String value, int x, int y, int max, int color) {
         GlassStyle.line(g, value, x, y, max, color);

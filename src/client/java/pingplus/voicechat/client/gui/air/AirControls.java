@@ -12,7 +12,7 @@ import static pingplus.voicechat.client.gui.air.AirCanvas.*;
 public final class AirControls {
     public interface Drag { void move(int x,int y,boolean start); }
     public record Hit(String id,String hint,int x,int y,int w,int h,Runnable click,Runnable menu,
-                      Drag drag,IntConsumer change) {
+                      Drag drag,IntConsumer change,int plane) {
         public boolean contains(double mx,double my) { return mx>=x && mx<x+w && my>=y && my<y+h; }
         void activate(int mx,int my,boolean right) {
             if (right) { if (menu!=null) menu.run(); }
@@ -29,32 +29,38 @@ public final class AirControls {
     private int top,bottom;
     private String hoverId="",focus="";
     private long hoverTime;
-    public int mx,my,width,height;
+    public int mx,my,width,height,pointerX,pointerY;
     public double dt;
     public boolean blocked;
+    // Independent planes can have overlapping local rectangles. Zero is the screen itself.
+    public int plane,pointerPlane;
+    public boolean projected() { return plane!=0; }
 
     public void begin(int mouseX,int mouseY,int w,int h,boolean modal) {
         dt=clock.frame();
-        mx=mouseX; my=mouseY; width=w; height=h;
+        mx=pointerX=mouseX; my=pointerY=mouseY; width=w; height=h;
         hits.clear();
         blocked=modal;
+        plane=pointerPlane=0;
         top=0; bottom=h;
     }
 
     public void startOverlay() {
         c.g.nextStratum();
+        plane=pointerPlane=0;
         blocked=false;
         hits.clear();
     }
 
     public void clip(int x,int y,int w,int h) {
         top=y; bottom=y+h;
-        c.g.enableScissor(x,y,x+w,bottom);
+        // A framebuffer scissor cannot follow a tilted plane. Projected lists emit whole rows only.
+        if (!projected()) c.g.enableScissor(x,y,x+w,bottom);
     }
-    public void unclip() { top=0; bottom=height; c.g.disableScissor(); }
+    public void unclip() { top=0; bottom=height; if(!projected()) c.g.disableScissor(); }
     public boolean visible(int y,int h) { return y+h>top && y<bottom; }
     public boolean over(int x,int y,int w,int h) {
-        return !blocked && mx>=x && mx<x+w && my>=Math.max(y,top) && my<Math.min(y+h,bottom);
+        return !blocked && plane==pointerPlane && mx>=x && mx<x+w && my>=Math.max(y,top) && my<Math.min(y+h,bottom);
     }
 
     public void hit(String id,String hint,int x,int y,int w,int h,Runnable click) {
@@ -64,12 +70,15 @@ public final class AirControls {
     public void hit(String id,String hint,int x,int y,int w,int h,Runnable click,Runnable menu,Drag drag,IntConsumer change) {
         if (blocked || !visible(y,h)) return;
         int start=Math.max(y,top), end=Math.min(y+h,bottom);
-        hits.add(new Hit(id,hint,x,start,w,end-start,click,menu,drag,change));
+        hits.add(new Hit(id,hint,x,start,w,end-start,click,menu,drag,change,plane));
         if (focus.equals(id)) c.edge(x,start,w,end-start,5,ICE);
     }
 
     private Hit hitAt(int x,int y) {
-        for(int i=hits.size()-1;i>=0;i--) if(hits.get(i).contains(x,y)) return hits.get(i);
+        for(int i=hits.size()-1;i>=0;i--) {
+            Hit hit=hits.get(i);
+            if (hit.plane==pointerPlane && hit.contains(x,y)) return hit;
+        }
         return null;
     }
 
@@ -125,8 +134,8 @@ public final class AirControls {
     public void button(String id,String label,AirIcon icon,int x,int y,int w,int h,int color,String hint,Runnable click) {
         float hot=heat(id,x,y,w,h);
         if (AirUi.impasto()) Impasto.button(c.g,x-1,y,w+2,h,hot,c.opacity);
-        else c.box(x,y,w,h,6,blend(FIELD,FOCUS,hot));
-        int fg=blend(color,TEXT,hot);
+        else c.box(x,y,w,h,6,blend(AirStyle.theme(FIELD),AirStyle.theme(FOCUS),hot));
+        int fg=blend(AirStyle.theme(color),TEXT,hot);
         int iconWidth=icon==null?0:17;
         float size=BODY;
         if (c.width(label,size,true)>w-iconWidth-7) size=CAPTION;
@@ -144,7 +153,8 @@ public final class AirControls {
         hit(id,"",x,cy-12,w,24,()->field.selectAll(),null,(px,py,down)->field.point(c,px,!down),null);
     }
 
-    public void finish() {
+    public void finish() { finish(mx,my); }
+    public void finish(int screenX,int screenY) {
         Hit hovered=hitAt(mx,my);
         String id=hovered==null ? "" : hovered.id;
         if (!id.equals(hoverId)) { hoverId=id; hoverTime=System.nanoTime(); }
@@ -152,7 +162,8 @@ public final class AirControls {
         c.g.requestCursor(id.startsWith("field")?CursorTypes.IBEAM:
                 hovered.change!=null?CursorTypes.RESIZE_EW:CursorTypes.POINTING_HAND);
         if (hovered.hint.isBlank() || pressed!=null || System.nanoTime()-hoverTime<530_000_000L) return;
-        if (id.startsWith("nav")) return;
+        if (id.startsWith("nav") && !AirUi.spatial()) return;
+        if (id.startsWith("section/")) return;
         int w=Math.min(244,c.width(hovered.hint,BODY,false)+22);
         var lines=c.wrap(hovered.hint,w-18,BODY);
         int limit=Math.max(1,(height-44)/14);
@@ -161,8 +172,8 @@ public final class AirControls {
             lines.set(limit-1,c.fit(lines.getLast()+"…",w-18,BODY,false));
         }
         int h=lines.size()*14+13;
-        int x=Math.clamp(mx+10,5,width-w-5);
-        int y=my+h+19>height ? Math.max(4,my-h-8):my+13;
+        int x=Math.clamp(screenX+10,5,width-w-5);
+        int y=screenY+h+19>height ? Math.max(4,screenY-h-8):screenY+13;
         c.g.nextStratum();
         c.box(x,y,w,h,6,0xff192538);
         c.edge(x,y,w,h,6,0x4089d6ff);

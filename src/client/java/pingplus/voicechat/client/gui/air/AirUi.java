@@ -50,6 +50,33 @@ public final class AirUi {
     }
 
     public static boolean legacy() { return legacy; }
+    public static String preference(String key, String fallback) {
+        return values.getProperty(key, fallback);
+    }
+
+    /** Batch geometry and slider edits until release or screen close. */
+    public static void preferenceChanged(String key, String value) {
+        if (value == null) dirty |= values.remove(key) != null;
+        else dirty |= !value.equals(values.setProperty(key, value));
+    }
+
+    /** The main menu and each individual spatial window are independent opt-ins. */
+    public static boolean spatial() { return !legacy && flag("spatial"); }
+
+    public static void toggleSpatial() {
+        preferenceChanged("spatial", Boolean.toString(!spatial()));
+        flush();
+    }
+
+    public static boolean glass() { return !legacy && !impasto && !"solid".equals(values.getProperty("material")); }
+    public static String material() { return impasto ? "Impasto" : glass() ? "Glass" : "Solid"; }
+    public static void material(String choice) {
+        impasto = choice.equals("Impasto");
+        if (!impasto) preferenceChanged("material",choice.equals("Solid") ? "solid" : "glass");
+        dirty = true;
+        flush();
+    }
+
     /** Independent of wallpaper and profiles. Switching to Legacy temporarily masks the preference. */
     public static boolean impasto() { return !legacy && impasto; }
     public static void toggleImpasto() {

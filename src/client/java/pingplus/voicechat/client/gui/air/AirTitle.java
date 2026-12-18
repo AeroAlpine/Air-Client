@@ -178,11 +178,14 @@ public final class AirTitle {
             painted(item,label,hot);
             return;
         }
-        int fg = !b.active ? MUTED : blend(TEXT,ICE,hot);
+        int fg = !b.active ? MUTED : blend(TEXT,AirStyle.theme(ICE),hot);
+        boolean glass=AirUi.glass();
         switch (item.type) {
             case PRIMARY, PLAY_ROW, UTILITY -> {
                 boolean primary=item.type==Type.PRIMARY;
-                if (primary) {
+                if (glass) {
+                    AirShapes.button(c.g,x,y,w,h,9,primary?.58f+.42f*hot:hot,c.opacity,true);
+                } else if (primary) {
                     c.box(x,y,w,h,9,blend(ICE,0xffcbf3ff,hot));
                     fg=INK;
                 } else {
@@ -191,16 +194,20 @@ public final class AirTitle {
                 }
                 c.icon(item.icon,x+13,cy,16,fg);
                 c.line(label,x+40,cy,w-72,1.28f,true,fg);
-                c.icon(primary?ARROW:NEXT,x+w-29+Math.round(hot*3),cy,14,primary?INK:fg);
+                c.icon(primary?ARROW:NEXT,x+w-29+Math.round(hot*3),cy,14,primary&&!glass?INK:fg);
             }
             case LINK -> {
-                c.box(x,y,w,h,7,blend(0xff101c30,0xff22384f,hot));
-                c.edge(x,y,w,h,7,0x36c8ebff);
+                if (glass) AirShapes.button(c.g,x,y,w,h,7,hot,c.opacity,true);
+                else {
+                    c.box(x,y,w,h,7,blend(0xff101c30,0xff22384f,hot));
+                    c.edge(x,y,w,h,7,0x36c8ebff);
+                }
                 c.icon(item.icon,x+10,cy,12,fg);
                 c.line(label,x+29,cy,w-34,BODY,false,fg);
             }
             case SHORTCUT -> {
-                c.box(x,y,w,h,7,blend(0xff112135,0xff27435b,hot));
+                if (glass) AirShapes.button(c.g,x,y,w,h,7,hot,c.opacity,true);
+                else c.box(x,y,w,h,7,blend(0xff112135,0xff27435b,hot));
                 c.icon(item.icon,x+6,cy,14,fg);
                 if (b.isFocused()) c.edge(x,y,w,h,7,ICE);
             }

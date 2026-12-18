@@ -73,7 +73,7 @@ import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import pingplus.voicechat.client.hud.editor.HudEditor;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -404,27 +404,16 @@ public class CoflModClient implements ClientModInitializer {
 
         });
 
-        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("coflnet", "countdown_hud"), (drawContext, tickCounter) -> {
-            if (EventSubscribers.showCountdown && EventSubscribers.countdownData != null
-                    && (Minecraft.getInstance().gui.screen() == null
-                            || Minecraft.getInstance().gui.screen() instanceof ChatScreen)) {
-                int heightPercentage = EventSubscribers.countdownData.getHeightPercentage();
-                int widthPercentage = EventSubscribers.countdownData.getWidthPercentage();
-                int screenWidth = drawContext.guiWidth();
-                int screenHeight = drawContext.guiHeight();
-
-                int x = (screenWidth * widthPercentage) / 100;
-                int y = (screenHeight * heightPercentage) / 100;
-
-                RenderUtils.drawStringWithShadow(
-                        drawContext,
-                        EventSubscribers.countdownData.getPrefix()
-                                + getStringFromDouble(EventSubscribers.getCountdown(), EventSubscribers.countdownData.getMaxPrecision()),
-                        x,
-                        y,
-                        0xFFFFFFFF, EventSubscribers.countdownData.getScale().intValue());
-            }
-        });
+        HudEditor.register(new HudEditor.Entry("countdown", "Countdown",
+                () -> Minecraft.getInstance().font.width(countdownLabel()), () -> 10,
+                (w, h) -> EventSubscribers.countdownData == null ? w / 2 : w * EventSubscribers.countdownData.getWidthPercentage() / 100,
+                (w, h) -> EventSubscribers.countdownData == null ? h / 2 : h * EventSubscribers.countdownData.getHeightPercentage() / 100,
+                () -> EventSubscribers.showCountdown && EventSubscribers.countdownData != null
+                        && (Minecraft.getInstance().gui.screen() == null || Minecraft.getInstance().gui.screen() instanceof ChatScreen),
+                (g, mx, my, dt, editing) -> {
+                    var data = EventSubscribers.countdownData;
+                    if (data != null) RenderUtils.drawStringWithShadow(g, countdownLabel(), 0, 0, 0xFFFFFFFF, data.getScale().intValue());
+                }, List::of));
 
         ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) -> {
             String messageText = message.getString();
@@ -566,6 +555,11 @@ public class CoflModClient implements ClientModInitializer {
             }
             autoStart();
         });
+    }
+
+    private static String countdownLabel() {
+        var data = EventSubscribers.countdownData;
+        return data == null ? "Countdown" : data.getPrefix() + getStringFromDouble(EventSubscribers.getCountdown(), data.getMaxPrecision());
     }
 
     private static String getStringFromDouble(double seconds, int currentPrecision) {

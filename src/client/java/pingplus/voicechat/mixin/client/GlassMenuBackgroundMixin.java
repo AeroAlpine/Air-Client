@@ -19,10 +19,6 @@ public abstract class GlassMenuBackgroundMixin {
     @WrapMethod(method = "extractRenderStateWithTooltipAndSubtitles")
     private void extractScreen(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta, Operation<Void> original) {
         MenuBackground.update(mouseX, mouseY, g.guiWidth(), g.guiHeight());
-        if (!pingplus.voicechat.client.gui.air.AirUi.legacy()) {
-            original.call(g, mouseX, mouseY, delta);
-            return;
-        }
         var previous = GlassBackdrop.beginScreen();
         try {
             original.call(g, mouseX, mouseY, delta);

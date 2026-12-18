@@ -58,6 +58,8 @@ public final class GlassPipelines {
     }
     public static RenderPipeline blurHorizontal() { return BLUR_X[GlassEffectSettings.blurStep()]; }
     public static RenderPipeline blurVertical() { return BLUR_Y[GlassEffectSettings.blurStep()]; }
+    static RenderPipeline blurHorizontal(int step) { return BLUR_X[step]; }
+    static RenderPipeline blurVertical(int step) { return BLUR_Y[step]; }
     public static final RenderPipeline HUD_FRAME = RenderPipelines.register(
             RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET)
                     .withLocation(id("pipeline/glass_frame"))

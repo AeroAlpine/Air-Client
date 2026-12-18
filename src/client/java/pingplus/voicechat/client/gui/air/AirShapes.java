@@ -16,11 +16,12 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix3x2f;
+import pingplus.voicechat.client.gui.glass.GlassBackdrop;
 
-/** One quad per shape. Solid ink and canvas materials never sample the scene. */
+/** One quad per shape. Only frosted menu panels request a shared blurred backdrop. */
 public final class AirShapes {
     private static final RenderPipeline ART=artPipeline(false), BRISTLE=artPipeline(true);
-    private static final RenderPipeline INK = pipeline(false), OIL = pipeline(true);
+    private static final RenderPipeline INK = pipeline("ink"), OIL = pipeline("canvas"), FROST = pipeline("frost");
     private static final int FILL = 0, RIM = 1, PANEL = 2, GRID = 3, SPECTRUM = 4, SHADOW = 5, CANVAS = 6;
     private static final boolean SIMPLE=Boolean.getBoolean("air.simpleShapes");
     private AirShapes() {}
@@ -44,16 +45,18 @@ public final class AirShapes {
         return RenderPipelines.register(builder.build());
     }
 
-    private static RenderPipeline pipeline(boolean paint) {
+    private static RenderPipeline pipeline(String name) {
         var shader = Identifier.fromNamespaceAndPath("voicechat", "core/air");
         var builder = RenderPipeline.builder()
-                .withLocation(Identifier.fromNamespaceAndPath("voicechat", paint ? "pipeline/air_canvas" : "pipeline/air_ink"))
+                .withLocation(Identifier.fromNamespaceAndPath("voicechat", "pipeline/air_"+name))
                 .withVertexShader(shader).withFragmentShader(shader)
                 .withBindGroupLayout(BindGroupLayouts.MATRICES_PROJECTION)
                 .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
                 .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX_COLOR)
                 .withPrimitiveTopology(PrimitiveTopology.QUADS).withCull(false);
-        if (paint) builder.withShaderDefine("OIL").withBindGroupLayout(BindGroupLayouts.SAMPLER0);
+        if (name.equals("canvas")) builder.withShaderDefine("OIL").withBindGroupLayout(BindGroupLayouts.SAMPLER0);
+        if (name.equals("frost")) builder.withShaderDefine("FROST").withBindGroupLayout(BindGroupLayouts.SAMPLER0)
+                .withBindGroupLayout(BindGroupLayouts.SAMPLER1);
         return RenderPipelines.register(builder.build());
     }
 
@@ -74,8 +77,29 @@ public final class AirShapes {
     }
 
     public static void panel(GuiGraphicsExtractor g, float x, float y, float w, float h, float radius, int color) {
+        if (AirUi.glass()) {
+            float opacity=(color>>>24)/255f;
+            radius*=AirStyle.CORNER.factor();
+            shape(g,x,y+3,w,h,radius,AirCanvas.alpha(0xff000000,opacity*AirStyle.SHADOW.factor()),SHADOW);
+            glass(g,x,y,w,h,radius,AirStyle.tint(),opacity,AirStyle.OPACITY.get(),AirStyle.EDGE.factor(),true);
+            return;
+        }
         shape(g,x,y+3,w,h,radius,Math.round((color >>> 24)*.54f)<<24,SHADOW);
         shape(g,x,y,w,h,radius,color,AirUi.impasto() ? CANVAS : PANEL);
+    }
+
+    static void glass(GuiGraphicsExtractor g,float x,float y,float w,float h,float radius,
+                      int color,float fade,int tint,float edge,boolean frost) {
+        // Encode tint separately from entrance opacity so labels stay fully opaque on clear glass.
+        boolean blur=frost && AirStyle.BLUR.get()>0 && tint<100 && !SIMPLE
+                && !(Minecraft.getInstance().gui.overlay() instanceof LoadingOverlay);
+        shape(g,x,y,w,h,radius,AirCanvas.alpha(color,fade*(blur?1:tint*.01f)),blur?8+tint:7);
+        if (edge>0) rim(g,x,y,w,h,radius,AirCanvas.alpha(AirCanvas.blend(AirStyle.accent(),0xffffffff,.28f),fade*edge));
+    }
+
+    static void button(GuiGraphicsExtractor g,int x,int y,int w,int h,float r,float hot,float fade,boolean frost) {
+        glass(g,x,y,w,h,r*AirStyle.CORNER.factor(),AirCanvas.blend(AirStyle.tint(),AirStyle.accent(),.06f+hot*.2f),
+                fade,AirStyle.CONTROL.get(),AirStyle.EDGE.factor()*(.52f+.48f*hot),frost);
     }
 
     /** Single clipped painting, including the corners. The brush texture never crosses panel bounds. */
@@ -107,14 +131,16 @@ public final class AirShapes {
         // The signed UVs carry corner, quarter-unit extents and kind/radius without changing vertex formats.
         int u = Math.clamp(Math.round(w*4),1,32767) + 32768 * Math.clamp(Math.round(r*4),0,511);
         int v = Math.clamp(Math.round(h*4),1,32767) + 32768 * kind;
-        g.guiRenderState.addGuiElement(new Quad(pose,x-pad,y-pad,x+w+pad,y+h+pad,u,v,color,kind==CANVAS,scissor,bounds));
+        var layer=kind>=8 ? GlassBackdrop.request(AirStyle.BLUR.get()) : null;
+        g.guiRenderState.addGuiElement(new Quad(pose,x-pad,y-pad,x+w+pad,y+h+pad,u,v,color,kind==CANVAS,layer,scissor,bounds));
     }
 
     private record Quad(Matrix3x2f pose, float left, float top, float right, float bottom,
-                        int u, int v, int color,boolean paint,
+                        int u, int v, int color,boolean paint,GlassBackdrop.Layer layer,
                         ScreenRectangle scissorArea, ScreenRectangle bounds) implements GuiElementRenderState {
-        @Override public RenderPipeline pipeline() { return paint ? OIL : INK; }
+        @Override public RenderPipeline pipeline() { return layer!=null ? FROST : paint ? OIL : INK; }
         @Override public TextureSetup textureSetup() {
+            if (layer!=null) return layer.textures();
             if (!paint) return TextureSetup.noTexture();
             var texture=Minecraft.getInstance().getTextureManager().getTexture(Impasto.SURFACE);
             return TextureSetup.singleTexture(texture.getTextureView(),texture.getSampler());

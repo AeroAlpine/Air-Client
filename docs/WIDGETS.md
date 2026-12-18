@@ -39,6 +39,12 @@ is **optional**. See [ADDING_FEATURES.md](ADDING_FEATURES.md) for a short FPS ex
    Minecraft's Controls screen.
    Layout is stored in `config/voicechat-hud-layout.properties`. F1 hides the HUD.
 
+Every registered widget also appears in **G → Spatial**. Middle-clicking a
+visible widget opens its placement controls directly. **Follow** and **Pin here**
+use the same local renderer, and **Flat** restores the ordinary HUD placement.
+Spatial positions are stored in `config/air-interface.properties` separately
+from the flat HUD layout. See [individual placements](CLICKGUI.md#pin-one-widget-or-tracker).
+
 ## Rules
 
 - One `Entry` id per widget; registering again replaces the previous entry.

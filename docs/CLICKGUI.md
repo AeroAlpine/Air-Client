@@ -1,11 +1,89 @@
 # Client settings
 
 Choose **Client settings** on the title screen or press **Right Shift** in a world.
-Browse categories on the left, select a module in the middle, and change its settings
-on the right. Click the switch beside a module to toggle it. Right-click a module
-for quick actions. Some features require a world.
+Air opens in **Flat UI** with glass enabled by default. Choose **Spatial** to
+open the workspace as separate panels. Air remembers this choice for the title
+screen and in a world. Each HUD widget and dialog has its own independent setting.
+Click a module's switch to toggle it, or right-click its name for quick actions.
+Some features require a world.
+
+## Spatial workspace
+
+The left panel has categories and a scrollable module list. The center holds search
+and settings. On the right, **Preview** has four tabs.
+
+- **Player** shows your model. Drag it to turn it in a world.
+- **Map** shows a live relief of the surface around you using loaded chunks.
+  Drag to rotate it and use − / + to change the area sampled. The marker tracks
+  your position even when the map window is pinned.
+- **Stats** shows net cash flow including open investments. Move the pointer across
+  the graph to inspect up to 16 seconds of frame rate samples.
+- **Music** uses the existing [Spotify integration](SPOTIFY.md) on Windows.
+
+On Map, Stats or Music, click the window icon at the top right to pull the tab
+into its own panel. Click its outlined tab to arrange it again. The × on that
+panel removes its pin and brings the tab back into Preview.
+
+Select **Arrange** in the bottom bar. Each panel has its own placement.
+
+| Control | Action |
+| --- | --- |
+| Drag | Move a panel |
+| Right-drag | Tilt horizontally and vertically |
+| Scroll or − / + | Resize from 25% to 200% |
+| Near / Far | Change distance |
+| Pin here | Keep the panel at this location, facing the same direction. If a wall is closer, the center mounts just in front of it. |
+| Follow | Bring the selected panel back to your view and keep its visibility setting |
+| Stay on / Menu only | Show the panel during play or only while settings are open |
+| Recall | Reset the selected panel, including position and pin |
+| Done or Esc | Return to the controls |
+
+For example, select **Stats**, choose **Arrange → Preview**, move the panel beside
+a chest and choose **Pin here**. Pins start with **Stay on**. For a moving display,
+keep the panel in **Follow** mode and turn on **Stay on**. Close settings to walk
+around. Reopen with **Right Shift** to interact. The desktop never takes gameplay
+clicks while closed. F1 hides it with the HUD.
+
+If a panel is out of sight, choose **Arrange**, select its name on the fixed bar
+and click **Recall**. During play a solid block in front of a pin's center hides
+the entire panel. Pins are local to the save or server address and Minecraft
+dimension. Servers that reuse coordinates across different islands in the same
+dimension share placements. Follow positions are shared. Switching to Flat UI
+hides the main workspace during play. Standalone widgets and trackers keep
+their placements. Legacy displays the ordinary HUD and hides spatial panels.
+
+## Pin one widget or tracker
+
+You can keep the main menu flat and pin a single window.
+
+1. Open **Investment Tracker** with **F10**, **Fire Sale** with **F8**, or
+   **Bazaar Flips** from the tracker. Choose **Spatial** at the bottom.
+2. Move, resize and tilt the table. Use **Pin here** to leave it in the world
+   or **Follow** to move with the camera. **Stay on** keeps the table visible
+   during play. **Menu only** shows it only when the window is open.
+3. Choose **Done** and close the window. Reopen the tracker to interact or
+   choose **Arrange → Flat** to remove its spatial placement. Other Air dialogs,
+   including Profiles and voice settings, support placement while open.
+
+For the compact Investment widget or any other editable HUD element, press
+**G → Spatial** and choose its name. You can also middle-click a widget in the
+HUD editor. A green dot means the widget is active. Placing an unavailable
+widget saves its position without enabling the feature or changing server
+requirements. Choose **Flat** to return to the original HUD position.
 
 ## Appearance
+
+Click the sliders icon by search or open **Render → Glass & layout**. **Material**
+changes the finish independently of panel placement. Glass includes separate panel,
+button and HUD opacity, backdrop blur, dimming, corner radius, rim light and shadow.
+The defaults are 15% panel opacity, 20% button opacity, 31% HUD opacity,
+frost blur 8 and 46% shadow. Use the color fields or RGB sliders for tint
+and accent. Select a numeric value
+to type an exact amount. **Restore style** leaves your layout in place.
+
+Set **Frost blur** to zero to skip the backdrop copy and blur passes.
+HUD widgets use translucent tint without blur. **Motion & distance** controls
+animation speed, pointer parallax and how far away pins remain visible.
 
 Click **Background** on the title screen, use the picture icon in settings, or
 open **Render → Appearance → Background**. Select a thumbnail or use the arrow
@@ -35,7 +113,8 @@ The waveform icon in the header provides the same control.
 | Esc | Dismiss a dialog, clear search, or return to the previous screen |
 | Filter icon | Limit results to enabled modules |
 
-Click a number beside a slider for precise entry. Use the two ends of the CPS
+On macOS, use **Command** for the workspace shortcuts above. Click a number
+beside a slider for precise entry. Use the two ends of the CPS
 range to change its lower and upper values. To change a shortcut, select its
 key button and press the desired key or mouse button. While recording a
 shortcut, **Esc** clears the binding and **Backspace** cancels the recording.
@@ -49,12 +128,12 @@ resize, and right-click to reset. **Ctrl+Z** undoes a layout change.
 
 **Legacy UI** on the title screen or in settings opens the original interface.
 Use **New UI** in either place to return. Both share profiles, module state,
-keybindings, and HUD layout. The selected interface, artwork, Impasto UI, reduced motion,
-favorites, and recent items are stored separately in
+keybindings, and HUD layout. The selected interface, appearance, spatial layout,
+favorites and recent items are stored separately in
 `config/air-interface.properties`. Switching profiles keeps those preferences.
 Legacy retains its own light and dark wallpapers. Only Legacy renders liquid
 glass, weather, album tints, and the glass damage, ripple and death effects.
-Air uses solid HUD panels and optional outlines. The **Panel** and **Outline**
+Air HUD panels follow the selected material. The **Panel** and **Outline**
 switches share their visibility settings with the corresponding Legacy widgets.
 
 ## Implementation and checks

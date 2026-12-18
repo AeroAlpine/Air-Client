@@ -3,22 +3,45 @@ package pingplus.voicechat.client.gui.air;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import org.joml.Vector2f;
+import pingplus.voicechat.client.gui.SpatialPanel;
 import pingplus.voicechat.client.gui.glass.GlassStyle;
 import pingplus.voicechat.client.gui.glass.MenuBackground;
 
 /** Hosts native focusable dialog controls in the same design units as the workspace. */
 public abstract class AirDialog extends Screen {
-    private float scale = 1, offset;
+    protected static final int WINDOW_WIDTH=690;
+    private float scale = 1, offset, left;
+    private SpatialPanel placement;
     protected final AirCanvas canvas = new AirCanvas();
 
     protected AirDialog(Component title) { super(title); }
     protected abstract void initDialog();
     protected int preferredHeight() { return 412; }
+    protected boolean tracker() { return false; }
+
+    protected final SpatialPanel window() {
+        return SpatialPanel.get("window."+getClass().getSimpleName(),getTitle().getString(),
+                tracker()?SpatialPanel.Kind.TRACKER:SpatialPanel.Kind.DIALOG);
+    }
+
+    private boolean projected() { return placement!=null && placement.enabled(); }
+    private boolean arranging() { return placement!=null && placement.arranging(); }
 
     @Override protected final void init() {
-        if (!AirUi.legacy()) {
+        placement=window();
+        if (placement!=null) {
+            // A stable size keeps a tracker in exactly the same place after closing its controls.
+            int w=minecraft.getWindow().getGuiScaledWidth(),h=minecraft.getWindow().getGuiScaledHeight();
+            width=WINDOW_WIDTH;
+            height=preferredHeight();
+            scale=Math.min(w/704f,h/(height+68f));
+            left=(w-width*scale)*.5f;
+            offset=(h-height*scale)*.5f-16*scale;
+        } else if (!AirUi.legacy()) {
             var window = minecraft.getWindow();
             int w = window.getGuiScaledWidth(), h = window.getGuiScaledHeight();
             scale = Math.min(GlassStyle.sharpScale(Math.min(w/690f,h/455f)),Math.min(w/624f,h/400f));
@@ -62,7 +85,7 @@ public abstract class AirDialog extends Screen {
     @Override public final void extractBackground(GuiGraphicsExtractor g,int mx,int my,float delta) {
         if (!AirUi.legacy()) {
             if (minecraft.level==null) MenuBackground.draw(g);
-            g.fillGradient(0,0,g.guiWidth(),g.guiHeight(),0x62030a13,0x99050914);
+            AirStyle.shade(g,g.guiWidth(),g.guiHeight(),0x62030a13,0x99050914);
             g.nextStratum();
         }
         draw(g,mx,my,delta,true);
@@ -70,6 +93,7 @@ public abstract class AirDialog extends Screen {
 
     @Override public final void extractRenderState(GuiGraphicsExtractor g,int mx,int my,float delta) {
         draw(g,mx,my,delta,false);
+        if (placement!=null) placement.toolbar(g,mx,my);
     }
 
     private void draw(GuiGraphicsExtractor g,int mx,int my,float delta,boolean background) {
@@ -78,40 +102,77 @@ public abstract class AirDialog extends Screen {
             else content(g,mx,my,delta);
             return;
         }
-        g.pose().pushMatrix();
-        g.pose().translate(0,offset);
-        canvas.begin(g,scale,1);
+        boolean spatial=projected();
+        if (spatial && !placement.begin(g,width,height,false)) return;
+        if (!spatial) {
+            g.pose().pushMatrix();
+            g.pose().translate(left,offset);
+        }
+        canvas.begin(g,spatial?1:scale,1);
         try {
-            int x = (int)(mx/scale), y = (int)((my-offset)/scale);
+            var p=logical(mx,my);
+            int x=arranging()?-10000:(int)p.x, y=arranging()?-10000:(int)p.y;
             if (background) backdrop(g,x,y,delta);
             else content(g,x,y,delta);
         } finally {
             canvas.end();
-            g.pose().popMatrix();
+            if (spatial) placement.end(g);
+            else g.pose().popMatrix();
         }
     }
 
+    private Vector2f logical(double x,double y) {
+        if (projected()) return placement.local(x,y);
+        return new Vector2f((float)(x-left)/scale,(float)(y-offset)/scale);
+    }
+
     private MouseButtonEvent logical(MouseButtonEvent e) {
-        return AirUi.legacy() ? e : new MouseButtonEvent(e.x()/scale,(e.y()-offset)/scale,e.buttonInfo());
+        var p=logical(e.x(),e.y());
+        return new MouseButtonEvent(p.x,p.y,e.buttonInfo());
     }
 
     @Override public boolean mouseClicked(MouseButtonEvent e,boolean twice) {
+        if (placement!=null && placement.click(e)) return true;
+        if (projected() && !placement.contains(e.x(),e.y())) return true;
         return super.mouseClicked(logical(e),twice);
     }
 
     @Override public boolean mouseReleased(MouseButtonEvent e) {
+        if (placement!=null) placement.release();
+        if (arranging()) return true;
         return super.mouseReleased(logical(e));
     }
 
     @Override public boolean mouseDragged(MouseButtonEvent e,double dx,double dy) {
-        return super.mouseDragged(logical(e),dx/scale,dy/scale);
+        if (arranging()) { placement.drag(e); return true; }
+        var p=logical(e.x()-dx,e.y()-dy);
+        var current=logical(e);
+        return super.mouseDragged(current,current.x()-p.x,current.y()-p.y);
     }
 
     @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical) {
-        return super.mouseScrolled(x/scale,(y-offset)/scale,horizontal,vertical);
+        if (arranging()) { placement.wheel(x,y,vertical); return true; }
+        var p=logical(x,y);
+        return super.mouseScrolled(p.x,p.y,horizontal,vertical);
     }
 
     @Override public void mouseMoved(double x,double y) {
-        super.mouseMoved(x/scale,(y-offset)/scale);
+        var p=logical(x,y);
+        if (!arranging()) super.mouseMoved(p.x,p.y);
+    }
+
+    @Override public boolean keyPressed(KeyEvent e) {
+        if (!arranging()) return super.keyPressed(e);
+        if (e.key()==org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) placement.finish();
+        return true;
+    }
+
+    @Override public boolean charTyped(net.minecraft.client.input.CharacterEvent e) {
+        return arranging() || super.charTyped(e);
+    }
+
+    @Override public void removed() {
+        if (placement!=null) placement.finish();
+        super.removed();
     }
 }

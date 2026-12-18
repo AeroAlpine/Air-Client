@@ -2,6 +2,10 @@
 #ifdef OIL
 uniform sampler2D Sampler0;
 #endif
+#ifdef FROST
+uniform sampler2D Sampler0;
+uniform sampler2D Sampler1;
+#endif
 in vec2 point;
 flat in vec2 extent;
 flat in float radius;
@@ -44,5 +48,14 @@ void main() {
         rgb = mix(vec3(1.),hue,min(1.,uv.y*2.)) * min(1.,2.-uv.y*2.);
     }
     if (kind == 5) alpha = .78 * exp(-max(d,0.)*.16) * smoothstep(-2.,0.,d);
+    if (kind >= 7) {
+        rgb += vec3(.067,.093,.145) * pow(clamp(1.0 - uv.y,0.,1.),2.);
+#ifdef FROST
+        vec2 st = gl_FragCoord.xy / vec2(textureSize(Sampler0,0));
+        rgb = mix(texture(Sampler1,st).rgb,rgb,float(kind-8)*.01);
+#endif
+        float bevel = 1. - smoothstep(0.,3.5*pixel,abs(d));
+        rgb += bevel * vec3(.11,.15,.22) * (1.-.7*uv.y);
+    }
     fragColor = vec4(rgb,alpha*ink.a);
 }

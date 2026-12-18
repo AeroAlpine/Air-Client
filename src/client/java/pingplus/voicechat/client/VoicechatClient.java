@@ -17,6 +17,8 @@ import pingplus.voicechat.client.hud.ArraylistHud;
 import pingplus.voicechat.client.hud.ChatHud;
 import pingplus.voicechat.client.gui.ClickGuiScreen;
 import pingplus.voicechat.client.gui.AirScreen;
+import pingplus.voicechat.client.gui.SpatialPanel;
+import com.coflnet.ahflipper.MarketWindow;
 import pingplus.voicechat.client.gui.air.AirUi;
 import net.minecraft.client.gui.screens.Screen;
 import pingplus.voicechat.client.hud.CoordinatesHud;
@@ -196,11 +198,14 @@ public class VoicechatClient implements ClientModInitializer {
         HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT,
                 Identifier.fromNamespaceAndPath("voicechat", "editable_hud"), (graphics, delta) -> {
                     Minecraft client = Minecraft.getInstance();
+                    AirScreen.renderDesktop(graphics);
+                    MarketWindow.render(graphics);
                     if (client.player != null && !(client.gui.screen() instanceof HudEditorScreen))
                         HudEditor.render(graphics, -100, -100, 0, false);
                 });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             AirUi.retrySave();
+            MarketWindow.tick(client);
             HudMetrics.tick(client);
             boolean active = client.player != null && (SpotifySettings.enabled() || AirUi.legacy() && SpotifySettings.musicGlass());
             pingplus.voicechat.client.spotify.SpotifyClient.INSTANCE.active(active);
@@ -208,6 +213,9 @@ public class VoicechatClient implements ClientModInitializer {
             if (!active) pingplus.voicechat.client.hud.SpotifyWidget.INSTANCE.clear();
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            AirScreen.clearDesktop();
+            SpatialPanel.clear();
+            MarketWindow.disconnect();
             handSwap.finish(client);
             HudMetrics.reset();
         });

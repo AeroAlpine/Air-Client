@@ -15,6 +15,7 @@ import pingplus.voicechat.client.gui.SkyblockModules.*;
 import pingplus.voicechat.client.gui.air.AirIcon;
 import pingplus.voicechat.client.gui.air.AirGallery;
 import pingplus.voicechat.client.gui.air.AirUi;
+import pingplus.voicechat.client.gui.air.AirStyle;
 import pingplus.voicechat.client.hud.*;
 import pingplus.voicechat.client.spotify.SpotifySettings;
 
@@ -82,7 +83,7 @@ final class AirCatalog {
                             BooleanSupplier panel,Runnable switchPanel,BooleanSupplier edges,Runnable switchEdges) {
         return item(Category.HUD,id,name,icon,detail,enabled,toggle)
                 .group("Appearance")
-                .toggle("Panel","Place a solid background behind this widget.",panel,switchPanel)
+                .toggle("Panel","Place a background behind this widget.",panel,switchPanel)
                 .toggle("Outline","Draw a fine border around the panel.",edges,switchEdges);
     }
 
@@ -148,6 +149,28 @@ final class AirCatalog {
         return Arrays.stream(constants).map(label).toList();
     }
 
+    private void design() {
+        var b=item(Category.RENDER,"design","Glass & layout",LAYOUT,
+                "Choose a layout and material. Glass controls update the menu, buttons and HUD as you edit.",null,null)
+                .group("Interface")
+                .toggle("Spatial UI","Arrange floating panels, or use one flat window.",AirUi::spatial,AirUi::toggleSpatial)
+                .choice("Material","Switch the finish without changing your layout.",List.of("Glass","Solid","Impasto"),
+                        AirUi::material,AirUi::material)
+                .toggle("Reduce motion","Stop parallax and skip transitions.",AirUi::reduced,AirUi::toggleMotion);
+        for (var option:AirStyle.values()) {
+            switch(option) {
+                case OPACITY -> b.group("Glass");
+                case RED -> b.group("Panel tint");
+                case ACCENT_R -> b.group("Accent");
+                case SPEED -> b.group("Motion & distance");
+                default -> {}
+            }
+            b.slider(option.label,option.hint,option.min,option.max,1,option.unit,option::get,option::set);
+        }
+        b.action("Restore style","Restore glass colors, effects and motion speed. Panel positions stay saved.",
+                "Reset",()->{AirStyle.reset();AirUi.material("Glass");});
+    }
+
     private void render() {
         var cat=Category.RENDER;
         item(cat,"appearance","Appearance",SUMMIT,"Choose a background, interface style and motion settings.",null,null)
@@ -158,6 +181,7 @@ final class AirCatalog {
                 })
                 .toggle("Impasto UI","Brush strokes and oil paint across menus, controls and HUD. Works with any background.",AirUi::impasto,AirUi::toggleImpasto)
                 .toggle("Reduce motion","Stop wallpaper parallax and snap animations to their end state.",AirUi::reduced,AirUi::toggleMotion);
+        design();
         item(cat,"hitboxes","Hitboxes",CUBE,"Reveal entity boundaries.",()->PlayerSettings.hitboxes,()->PlayerSettings.hitboxes=!PlayerSettings.hitboxes);
         item(cat,"trajectory","Projectile preview",TARGET,"Show the projected path before throwing.",()->PlayerSettings.projectilePreview,()->PlayerSettings.projectilePreview=!PlayerSettings.projectilePreview);
         item(cat,"bright","Fullbright",BOLT,"Lift the brightness in dark areas.",()->PlayerSettings.fullbright,()->PlayerSettings.fullbright=!PlayerSettings.fullbright);
@@ -226,7 +250,7 @@ final class AirCatalog {
         var b=item(Category.TRADING,"profit","Profit HUD",TREND,"Track overall profit and net results by module.",
                 ()->c.profitPanelEnabled,()->{ c.profitPanelEnabled=!c.profitPanelEnabled; c.save(); })
                 .group("Profit")
-                .toggle("Panel","Place a solid background behind the totals.",()->c.profitPanelGlass,()->{c.profitPanelGlass=!c.profitPanelGlass;c.save();})
+                .toggle("Panel","Place a background behind the totals.",()->c.profitPanelGlass,()->{c.profitPanelGlass=!c.profitPanelGlass;c.save();})
                 .toggle("Outline","Draw a fine border around the totals.",()->c.profitPanelEdges,()->{c.profitPanelEdges=!c.profitPanelEdges;c.save();})
                 .toggle("Footer","Show the bottom line.",()->c.profitPanelFooter,()->{c.profitPanelFooter=!c.profitPanelFooter;c.save();})
                 .slider("Rows","Number of entries.",1,5,1,"",()->c.profitPanelRows,v->{c.profitPanelRows=(int)v;c.save();})
@@ -276,7 +300,7 @@ final class AirCatalog {
 
     void allOff() {
         for (Item item:items) {
-            if (item.id.equals("appearance") || SkyblockModules.byId(item.id)!=null) continue;
+            if (item.id.equals("appearance") || item.id.equals("design") || SkyblockModules.byId(item.id)!=null) continue;
             for (var group:item.groups) for (var s:group.settings())
                 if (s instanceof Toggle t && t.get().getAsBoolean()) t.flip().run();
             if (item.on()) item.toggle.run();

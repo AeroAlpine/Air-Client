@@ -3,13 +3,12 @@ package com.coflnet.mining;
 import com.coflnet.flipper.trading.ScreenUtil;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import pingplus.voicechat.client.hud.editor.HudEditor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -98,8 +97,9 @@ public final class MiningFeatures {
             if (!overlay) onChat(ScreenUtil.cleanName(message.getString()));
             else MiningState.onActionBar(ScreenUtil.cleanName(message.getString()));
         });
-        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("voicechat", "mining_block_info"),
-                (graphics, delta) -> MiningBlockInfo.render(graphics));
+        HudEditor.register(new HudEditor.Entry("mining_block_info","Mining block",
+                MiningBlockInfo::width,()->14,(w,h)->(w-MiningBlockInfo.width())/2,(w,h)->h/2+14,
+                MiningBlockInfo::visible,(g,x,y,dt,editing)->MiningBlockInfo.render(g),List::of));
     }
 
     // ------------------------------------------------------------------ public reading

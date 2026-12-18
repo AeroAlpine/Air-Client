@@ -21,6 +21,8 @@ public final class AirWidgets {
         if (AirUi.impasto()) {
             Impasto.button(g,x,y,w,h,hot,opacity*(widget.active?1:.56f));
             if (widget.isFocused()) Impasto.stroke(g,Impasto.WHITE,x+3,y+h-3,w-6,2,alpha(Impasto.SKY,opacity));
+        } else if (AirUi.glass()) {
+            AirShapes.button(g,x,y,w,h,5,hot,opacity*(widget.active?1:.6f),false);
         } else {
             int fill=widget.active?blend(0xff1a293e,0xff264664,hot):0xff131e2e;
             int edge=blend(0x41678eb3,0xd78cdcff,hot);
@@ -38,6 +40,10 @@ public final class AirWidgets {
             if (h<=40) Impasto.button(g,x,y,w,h,pressed,a);
             else AirShapes.canvas(g,x,y,w,h,radius,alpha(0xff0a1532,a));
             if (outline) Impasto.stroke(g,Impasto.LILAC,x+1,y+h-2,w-2,2,alpha(Impasto.SKY,a));
+        } else if (AirUi.glass()) {
+            AirShapes.glass(g,x,y,w,h,radius*AirStyle.CORNER.factor(),
+                    blend(AirStyle.tint(),AirStyle.accent(),pressed*.4f),a,AirStyle.HUD.get(),
+                    outline?AirStyle.EDGE.factor():0,false);
         } else {
             AirShapes.rect(g,x,y,w,h,radius,alpha(blend(0xff101c30,0xff24597a,pressed),a));
             if (outline) AirShapes.rim(g,x,y,w,h,radius,alpha(blend(0xff42617f,ICE,pressed),a));
@@ -51,14 +57,15 @@ public final class AirWidgets {
         switch (id) {
             case "widget/text_field","widget/text_field_highlighted" -> {
                 boolean focus=id.endsWith("_highlighted");
-                AirShapes.rect(g,x,y,w,h,4,alpha(0xff0a1424,a));
+                if (AirUi.glass()) AirShapes.button(g,x,y,w,h,4,focus?.3f:0,a,false);
+                else AirShapes.rect(g,x,y,w,h,4,alpha(0xff0a1424,a));
                 if (paint) Impasto.stroke(g,focus?Impasto.WHITE:Impasto.LILAC,x,y+h-3,w,3,alpha(Impasto.SKY,a));
-                else AirShapes.rim(g,x,y,w,h,4,alpha(focus?ICE:0xff405674,a));
+                else if (!AirUi.glass() || focus) AirShapes.rim(g,x,y,w,h,4,alpha(focus?AirStyle.theme(ICE):0xff405674,a));
             }
             case "widget/checkbox","widget/checkbox_highlighted","widget/checkbox_selected","widget/checkbox_selected_highlighted" -> {
                 boolean on=id.contains("_selected"), focus=id.endsWith("_highlighted");
                 if (paint) Impasto.stroke(g,on?Impasto.WHITE:Impasto.NAVY,x,y,w,h,alpha(0xffffffff,a));
-                else AirShapes.rect(g,x,y,w,h,4,alpha(on?ICE:0xff14253a,a));
+                else AirShapes.rect(g,x,y,w,h,4,alpha(on?AirStyle.theme(ICE):0xff14253a,a));
                 if (focus || !on) AirShapes.rim(g,x,y,w,h,4,alpha(focus?TEXT:0xff47617b,a));
                 if (on) AirIcon.CHECK.draw(g,x+1,y+1,Math.min(w,h)-2,alpha(INK,a));
             }
@@ -66,6 +73,7 @@ public final class AirWidgets {
                     "widget/button","widget/button_disabled","widget/button_highlighted" -> {
                 boolean selected=id.contains("_selected"), hot=id.endsWith("_highlighted");
                 if (paint) Impasto.button(g,x,y,w,h,selected||hot?1:0,a);
+                else if (AirUi.glass()) AirShapes.button(g,x,y,w,h,5,selected||hot?1:0,a,false);
                 else AirShapes.rect(g,x,y,w,h,5,alpha(selected||hot?0xff254260:0xff152337,a));
                 if (selected) progress(g,x+4,y+h-2,w-8,2,alpha(ICE,a));
             }
@@ -86,8 +94,8 @@ public final class AirWidgets {
             case "hud/hotbar_selection" -> {
                 if (paint) Impasto.stroke(g,Impasto.BLUE,x,y,w,h,alpha(0xffecf6ff,a));
                 else {
-                    AirShapes.rect(g,x+1,y+1,w-2,h-2,5,alpha(0xff1a3b54,a));
-                    AirShapes.rim(g,x+1,y+1,w-2,h-2,5,alpha(ICE,a));
+                    AirShapes.rect(g,x+1,y+1,w-2,h-2,5,alpha(AirUi.glass()?AirStyle.theme(FOCUS):0xff1a3b54,a));
+                    AirShapes.rim(g,x+1,y+1,w-2,h-2,5,alpha(AirStyle.theme(ICE),a));
                 }
             }
             default -> { return false; }

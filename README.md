@@ -23,7 +23,7 @@
 <p align="center">
   <a href="https://github.com/AeroAlpine/Air-Client/releases"><strong>Download</strong></a>
   · <a href="https://discord.gg/7PtUe2CThA"><strong>Discord</strong></a>
-  · <a href="#screenshots">Screenshots</a>
+  · <a href="#screenshots">UI demos</a>
   · <a href="#features">Features</a>
   · <a href="#installation">Installation</a>
   · <a href="#hotkeys">Hotkeys</a>
@@ -37,12 +37,63 @@ client toolkit: ESP, Xray, KillAura, a customizable HUD and built-in voice chat.
 
 ## Screenshots
 
-| Standard UI | Impasto UI |
-| :---: | :---: |
-| [![Air Client main menu with the Glacial Refraction background](docs/readme/standard-menu.png)](docs/readme/standard-menu.png) | [![Impasto main menu with oil-painted buttons and a blue and white canvas](docs/readme/impasto-menu.png)](docs/readme/impasto-menu.png) |
-| [![Standard crosshair settings with a live preview and color picker](docs/readme/standard-settings.png)](docs/readme/standard-settings.png) | [![Impasto crosshair settings with painted panels, switches and sliders](docs/readme/impasto-settings.png)](docs/readme/impasto-settings.png) |
+Air opens in **Flat UI** with frosted glass. Choose **Render → Glass & layout**
+to change the tint, blur and opacity. Spatial panels are off by default.
 
-Select a screenshot to see it at full size. Switch styles in **Render → Appearance → Impasto UI**.
+| Flat glass in a world | Spatial workspace with blue tint |
+| :---: | :---: |
+| [![Flat crosshair settings with the lake visible through the glass](docs/readme/glass-flat.webp)](docs/readme/glass-flat.webp) | [![Blue glass panels with a live player preview](docs/readme/glass-blue.webp)](docs/readme/glass-blue.webp) |
+
+### AIR // DIMENSION
+
+[**Watch the 15-second Investment Tracker demo (MP4)**](docs/readme/spatial-investment.mp4?raw=true).
+The tracker stays above the chest as the camera turns. The map follows the player
+on the left. Captured in Minecraft 26.2 with fictional items, prices and charts.
+
+[![Moving, tilting and pinning the Investment Tracker, then turning to see the map follow the camera](docs/readme/spatial-investment.webp)](docs/readme/spatial-investment.mp4?raw=true)
+
+- **Pin a tracker** with **F10 → Spatial → Pin here → Done**. Close it to see the
+  read-only table while playing. Reopen it to interact or switch back to Flat.
+- **Place a HUD widget** with **G → Spatial** or middle-click it in the HUD editor.
+  Widgets and trackers work independently of the main menu layout.
+- **Arrange the workspace** with **Right Shift → Spatial → Arrange**.
+  Drag to move, right-drag to tilt and scroll to resize. Use **Follow** and
+  **Stay on** to keep a panel in view during play.
+
+[See all spatial controls](docs/CLICKGUI.md#spatial-workspace).
+
+<details>
+<summary>Glass gallery · Tracker, HUD and workspace</summary>
+
+Select any image for the full-size capture.
+
+| Investment Tracker with sample data | Pinning the table |
+| :---: | :---: |
+| [![Five sample investments and 24-hour price charts](docs/readme/glass-tracker.webp)](docs/readme/glass-tracker.webp) | [![Tilted tracker with distance, scale and visibility controls](docs/readme/glass-pin.webp)](docs/readme/glass-pin.webp) |
+| **Pinned tracker during play** | **Stats preview** |
+| [![Pinned blue tracker beside a terrain map at sunset](docs/readme/glass-gameplay.webp)](docs/readme/glass-gameplay.webp) | [![Glass settings with a cash flow summary and frame rate graph](docs/readme/glass-stats.webp)](docs/readme/glass-stats.webp) |
+| **HUD editor** | **Spatial widget picker** |
+| [![HUD editor with resize handles and a Spatial button](docs/readme/glass-hud.webp)](docs/readme/glass-hud.webp) | [![Widget picker showing the placement of each HUD element](docs/readme/glass-picker.webp)](docs/readme/glass-picker.webp) |
+| **Default glass in Spatial** | **Arranging a map** |
+| [![Floating modules, settings and a 3D player preview](docs/readme/spatial-workspace.png)](docs/readme/spatial-workspace.png) | [![Map selected in Arrange with pin, size and distance controls](docs/readme/spatial-arrange.png)](docs/readme/spatial-arrange.png) |
+
+**Follow and Pin** work together. Watch the Stats window above the chest while the map follows the camera.
+
+[![Map following the player while Stats stays in place on the dock](docs/readme/spatial-follow-pin.webp)](docs/readme/spatial-follow-pin.webp)
+
+</details>
+
+<details>
+<summary>Title screen and settings · Glass and Impasto</summary>
+
+| Glass | Impasto |
+| :---: | :---: |
+| [![Air Client main menu with frosted glass buttons over Glacial Refraction](docs/readme/standard-menu.png)](docs/readme/standard-menu.png) | [![Impasto main menu with oil-painted buttons and a blue and white canvas](docs/readme/impasto-menu.png)](docs/readme/impasto-menu.png) |
+| [![Flat settings showing default opacity, blur and dimming controls](docs/readme/standard-settings.png)](docs/readme/standard-settings.png) | [![Impasto crosshair settings with painted panels, switches and sliders](docs/readme/impasto-settings.png)](docs/readme/impasto-settings.png) |
+
+You can use Glass, Solid or Impasto with either layout.
+
+</details>
 
 ## Features
 
@@ -83,7 +134,7 @@ When you allow support purchases, Auto-Buy can spend your SkyBlock coins on extr
 - **Render:** Mob ESP, Storage ESP, Xray, Fullbright, Hitboxes, projectile preview, Zoom, shoulder cam.
 - **Combat and automation:** KillAura (players and mobs), Auto Tools, Fast Place, hand swap, Force Sneak.
 - **HUD:** drag-and-drop HUD editor, FPS, ping, CPS, speed, keystrokes, coordinates, arraylist, scoreboard, chat, custom crosshair, docked hotbar, Spotify widget.
-- **Interface** includes solid Air controls and an optional oil-painted Impasto style. Legacy UI retains glass, weather, custom tints and glass damage effects.
+- **Interface** includes a [spatial workspace](docs/CLICKGUI.md#spatial-workspace) and a flat layout. Drag, tilt and resize panels, let them follow your view or pin them in the world. Pick Glass, Solid or Impasto under **Render → Glass & layout**. Legacy UI retains its own liquid glass, weather and damage effects.
 - **Voice chat:** LabyMod voice chat with push-to-talk, noise suppression and per-player volume.
 - **Profiles and updates:** settings profiles and one-click updates from the main menu.
 
@@ -102,11 +153,16 @@ When a newer release is out, the main menu shows an **Update** button. Download 
 Open **Client settings** on the title screen or press **Right Shift** in a world.
 Use **Ctrl+F** to search modules and individual settings, **Ctrl+K** for commands,
 **Ctrl+D** to favorite a module, and **Ctrl+Z** to undo a reversible change.
+On macOS, use **Command** for these shortcuts.
+
+Switch between **Spatial** and **Flat UI** in settings. In Spatial, open **Map**,
+**Stats** or **Music** in Preview and select the window icon to give it its own
+position. To recover a panel, choose **Arrange → panel name → Recall**.
 
 **Background** opens a full-screen gallery with eight artworks. You can also find
-it in **Render → Appearance**. Glacial Refraction is the default. Turn on
-**Impasto UI** to paint the controls and HUD with any wallpaper. Choosing a
-wallpaper leaves this switch unchanged. Choose **Legacy UI**
+it in **Render → Appearance**. Glacial Refraction is the default. Use the sliders
+beside search to adjust the tint, accent color, opacity, blur, corners, rim light,
+shadows and motion. Changing the wallpaper keeps those settings. Choose **Legacy UI**
 to use the original controls, or **New UI** to return. Both use the same module
 settings and profiles. See the [interface guide](docs/CLICKGUI.md) for details.
 

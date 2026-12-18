@@ -152,7 +152,7 @@ public final class AirCanvas {
     public static int alpha(int color,float opacity) {
         return (Math.round((color>>>24)*Math.clamp(opacity,0,1))<<24) | (color&0xffffff);
     }
-    public int fade(int color) { return alpha(color,opacity); }
+    public int fade(int color) { return alpha(AirStyle.theme(color),opacity); }
     public void stroke(int row,int x,int y,int w,int h,int color) {
         Impasto.stroke(g,row,x,y,w,h,fade(color));
     }
@@ -177,7 +177,7 @@ public final class AirCanvas {
             box(knob-4,cy-4,8,8,4,blend(TEXT,Impasto.INDIGO,on));
             return;
         }
-        box(x,cy-6,23,12,6,blend(hot ? 0xff57677e : 0xff39455a,ICE,on));
+        box(x,cy-6,23,12,6,blend(hot ? 0xff57677e : 0xff39455a,AirStyle.theme(ICE),on));
         box(x+2+11*on,cy-4,8,8,4,blend(TEXT,INK,on));
     }
 

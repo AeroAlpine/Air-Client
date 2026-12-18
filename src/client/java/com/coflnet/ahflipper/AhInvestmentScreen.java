@@ -1,6 +1,5 @@
 package com.coflnet.ahflipper;
 
-import pingplus.voicechat.client.gui.air.AirDialog;
 import pingplus.voicechat.client.gui.air.AirUi;
 import pingplus.voicechat.client.gui.glass.GlassButtonRenderer;
 import com.coflnet.flipper.trading.ScreenUtil;
@@ -15,7 +14,7 @@ import net.minecraft.world.item.Items;
 import java.util.List;
 import java.util.Locale;
 
-public final class AhInvestmentScreen extends AirDialog {
+public final class AhInvestmentScreen extends MarketWindow {
     private static final int MAX_PANEL_WIDTH = 600;
     private static final int ROW_HEIGHT = 46;
     private static final int HEADER_HEIGHT = 74;
@@ -44,12 +43,17 @@ public final class AhInvestmentScreen extends AirDialog {
     }
 
     @Override
-    protected void initDialog() {
+    protected void layoutTable() {
         panelWidth = Math.max(420, Math.min(MAX_PANEL_WIDTH, width - 16));
         int rows = visibleRows();
         panelHeight = HEADER_HEIGHT + rows * ROW_HEIGHT + FOOTER_HEIGHT;
         panelX = Math.max(8, (width - panelWidth) / 2);
         panelY = Math.max(8, (height - panelHeight) / 2);
+    }
+
+    @Override
+    protected void initDialog() {
+        layoutTable();
         int footerY = panelY + panelHeight - 24;
         addRenderableWidget(actionButton(panelX + 8, footerY, 78, 18, "Refresh",
                 AhInvestmentTracker::requestRefresh));
@@ -104,8 +108,7 @@ public final class AhInvestmentScreen extends AirDialog {
                 6, 0xEE0B0B10);
         RenderUtils.drawRoundedRect(context, panelX + 6, panelY + 6,
                 panelWidth - 12, 24, 4, 0xFF1B1B24);
-        RenderUtils.drawStringWithShadow(context, "\u00a76Investment Tracker",
-                panelX + 12, panelY + 12, 0xFFFFFFFF);
+        tableTitle(context, "Investment Tracker", panelX + 12, panelY + 12);
         String status = statusLine(snapshot);
         RenderUtils.drawString(context, status, panelX + 132, panelY + 13, 0xFFB8B8C8);
         String bankroll = snapshot.bankroll > 0
@@ -114,14 +117,13 @@ public final class AhInvestmentScreen extends AirDialog {
                 panelX + panelWidth - 110, panelY + 13, 0xFFB8B8C8);
 
         int tableTop = panelY + HEADER_HEIGHT - 12;
-        RenderUtils.drawString(context, "\u00a78ITEM", panelX + 32, tableTop, 0xFF808080);
-        RenderUtils.drawString(context, "\u00a78BUY \u2192 SELL \u00b7 TIME WINDOW",
-                panelX + 158, tableTop, 0xFF808080);
-        RenderUtils.drawString(context, "\u00a78NUMBERS", middleX(),
-                tableTop, 0xFF808080);
+        labelStrip(context, panelX, tableTop, panelWidth);
+        tableLabel(context, "ITEM", panelX + 32, tableTop);
+        tableLabel(context, "BUY \u2192 SELL \u00b7 TIME WINDOW", panelX + 158, tableTop);
+        tableLabel(context, "NUMBERS", middleX(), tableTop);
         int sparkWidthPx = sparkWidth();
         if (sparkWidthPx > 0) {
-            RenderUtils.drawString(context, "\u00a7824H PROFILE", sparkX(), tableTop, 0xFF808080);
+            tableLabel(context, "24H PROFILE", sparkX(), tableTop);
         }
 
         List<AhInvestmentTracker.InvestmentCandidate> top = snapshot.top;
@@ -190,13 +192,14 @@ public final class AhInvestmentScreen extends AirDialog {
         }
 
         int footerY = panelY + panelHeight - 50;
-        String footer = "\u00a78Prices per item \u00b7 Fee "
+        String footer = "Prices per item \u00b7 Fee "
                 + String.format(Locale.US, "%.1f%%", AhFlipperMod.CONFIG.ahFeePercent)
                 + " \u00b7 Slippage " + String.format(Locale.US, "%.0f%%",
                 AhFlipperMod.CONFIG.investmentSlippagePercent)
                 + " \u00b7 max Buy " + fmt(AhFlipperMod.CONFIG.investmentMaxBuyPrice)
-                + (sparkWidth() > 0 ? " \u00b7 \u00a7aBuy \u00a7cSell \u00a78= Stundenprofil" : "");
-        RenderUtils.drawString(context, footer, panelX + 12, footerY, 0xFF888888);
+                + (sparkWidth() > 0 ? " \u00b7 \u00a7aBuy \u00a7cSell \u00a77= hourly profile" : "");
+        labelStrip(context, panelX, footerY, panelWidth);
+        tableLabel(context, footer, panelX + 12, footerY);
         if (snapshot.scanning && snapshot.totalTags > 0) {
             int barWidth = panelWidth - 24;
             int filled = (int) (barWidth * (snapshot.processedTags

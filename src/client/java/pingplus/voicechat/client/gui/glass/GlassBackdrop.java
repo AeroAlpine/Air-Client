@@ -18,7 +18,12 @@ public final class GlassBackdrop {
 
     /** Keep the extraction layer on each element: textures are resolved later by GuiRenderer. */
     public static Layer request() {
+        return request(GlassEffectSettings.blurStep());
+    }
+
+    public static Layer request(int blurStep) {
         Layer layer = EXTRACTING.get();
+        layer.blurStep = blurStep;
         layer.requested = true;
         return layer;
     }
@@ -31,7 +36,7 @@ public final class GlassBackdrop {
 
     public static void endScreen(Layer previous) { EXTRACTING.set(previous); }
 
-    /** No allocated targets in Air. beginFrame retires the final legacy frame on a live switch. */
+    /** Unused layers are retired on the next frame, including when switching to solid controls. */
     public static boolean hasLayers() { return HUD.scene != null || SCREEN.scene != null; }
 
     public static void beginFrame(RenderTarget target) {
@@ -58,6 +63,7 @@ public final class GlassBackdrop {
         private TextureTarget blurred;
         private boolean requested;
         private boolean captured;
+        private int blurStep;
 
         private Layer(String name) { this.name = name; }
 
@@ -88,9 +94,9 @@ public final class GlassBackdrop {
         public void capture(RenderTarget target) {
             RenderSystem.getDevice().createCommandEncoder().copyTextureToTexture(
                     target.getColorTexture(), scene.getColorTexture(), 0, 0, 0, 0, 0, target.width, target.height);
-            if (GlassEffectSettings.blurStep() != 0) {
-                blur(scene.getColorTextureView(), blurX, GlassPipelines.blurHorizontal());
-                blur(blurX.getColorTextureView(), blurred, GlassPipelines.blurVertical());
+            if (blurStep != 0) {
+                blur(scene.getColorTextureView(), blurX, GlassPipelines.blurHorizontal(blurStep));
+                blur(blurX.getColorTextureView(), blurred, GlassPipelines.blurVertical(blurStep));
             }
             captured = true;
         }
@@ -108,7 +114,7 @@ public final class GlassBackdrop {
         public TextureSetup textures() {
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
             return TextureSetup.doubleTexture(scene.getColorTextureView(), sampler,
-                    GlassEffectSettings.blurStep() == 0 ? scene.getColorTextureView() : blurred.getColorTextureView(), sampler);
+                    blurStep == 0 ? scene.getColorTextureView() : blurred.getColorTextureView(), sampler);
         }
 
         private void close() {

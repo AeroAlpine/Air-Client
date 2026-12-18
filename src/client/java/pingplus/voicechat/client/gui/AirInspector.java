@@ -61,7 +61,10 @@ final class AirInspector {
 
     private boolean appearance() { return item.id().equals("appearance"); }
     private boolean preview() { return item.id().equals("crosshair"); }
-    private boolean color(Block b) { return b.title.equals("Color") && preview(); }
+    private boolean color(Block b) {
+        return preview() && b.title.equals("Color") || item.id().equals("design") &&
+                (b.title.equals("Panel tint") || b.title.equals("Accent"));
+    }
     private void measure(int w) {
         measuredWidth=w;
         blocks.clear();
@@ -126,22 +129,22 @@ final class AirInspector {
         int cursor=top-scroll.layout(total+12,available,ui.dt)+Math.round((1-entering)*8);
         ui.clip(x+7,top,w-14,available);
         if(preview()) {
-            if(ui.visible(cursor,94)) {
+            if(ui.visible(cursor,94) && (!ui.projected() || cursor+7>=top && cursor+90<=top+available)) {
                 if (AirUi.impasto()) {
                     AirShapes.canvas(c.g,left,cursor+7,inner,83,7,c.fade(0xff11214a));
                     AirShapes.grid(c.g,left,cursor+7,inner,83,c.fade(0x910e2044));
                     c.stroke(Impasto.LILAC,left+3,cursor+88,inner-6,2,0x9489baff);
                 } else AirShapes.grid(c.g,left,cursor+7,inner,83,c.fade(0xff101f31));
                 c.text("LIVE PREVIEW",left+10,cursor+19,CAPTION,true,MUTED);
-                c.g.enableScissor(left,cursor+7,right,cursor+90);
+                if (!ui.projected()) c.g.enableScissor(left,cursor+7,right,cursor+90);
                 CustomCrosshairHud.INSTANCE.render(c.g,left+inner/2,cursor+49,
                         AirUi.reduced()?1:(System.nanoTime()%1_500_000_000L)/1_500_000_000f);
-                c.g.disableScissor();
+                if (!ui.projected()) c.g.disableScissor();
             }
             cursor+=94;
         }
         if (appearance()) {
-            if (ui.visible(cursor,121)) {
+            if (ui.visible(cursor,121) && (!ui.projected() || cursor+5>=top && cursor+121<=top+available)) {
                 var art=AirUi.background();
                 var a=art.image;
                 int pw=Math.min(inner,202), ph=Math.round(pw*a.height()/(float)a.width());
@@ -176,8 +179,9 @@ final class AirInspector {
             cursor+=25;
             if(b.shown>0 && ui.visible(cursor,b.shown)) {
                 boolean animating=b.shown!=b.full;
-                if(animating) c.g.enableScissor(left-4,cursor,right+4,cursor+b.shown);
-                if(color(b) && cursor>=top && cursor+45<=top+available) drawColor(left,cursor,inner);
+                if(animating && !ui.projected()) c.g.enableScissor(left-4,cursor,right+4,cursor+b.shown);
+                if(color(b) && (!ui.projected() || b.shown>=45) && cursor>=top && cursor+45<=top+available)
+                    drawColor(left,cursor,inner,b.title);
                 for(var row:b.rows) {
                     if(row.offset+row.height>b.shown && animating) break;
                     int rowY=cursor+row.offset;
@@ -185,7 +189,7 @@ final class AirInspector {
                     if (row.height>available ? ui.visible(rowY,row.height) :
                             rowY>=top && rowY+row.height<=top+available) drawRow(row,left,rowY,inner);
                 }
-                if(animating) c.g.disableScissor();
+                if(animating && !ui.projected()) c.g.disableScissor();
             }
             cursor+=b.shown;
         }
@@ -193,16 +197,18 @@ final class AirInspector {
         scroll.bar(ui,"settings-scroll",x+w-7,top,available);
     }
 
-    private void drawColor(int x,int y,int w) {
+    private void drawColor(int x,int y,int w,String name) {
         var cross=CustomCrosshairHud.INSTANCE;
-        int rgb=cross.color(), width=w-79;
+        boolean accent=name.equals("Accent");
+        int rgb=preview()?cross.color():(accent?AirStyle.accent():AirStyle.tint())&0xffffff, width=w-79;
+        java.util.function.IntConsumer apply=preview()?cross::setColor:n->AirStyle.color(accent,n);
         AirShapes.spectrum(c.g,x,y+2,width,38,c.fade(0xffffffff));
         c.box(x+width+9,y+2,70,19,4,0xff000000|rgb);
         c.center(String.format(Locale.ROOT,"#%06X",rgb),x+width+44,y+33,CAPTION,true,SECONDARY);
-        ui.hit("color","Drag to pick a color. Use the sliders below for exact RGB values.",x,y+2,width,38,null,null,(mx,my,down)->{
-            if(down) actions.remember("color",()->cross.setColor(rgb));
+        ui.hit("color/"+name,"Drag to pick a color. Use the sliders below for exact RGB values.",x,y+2,width,38,null,null,(mx,my,down)->{
+            if(down) actions.remember(name,()->apply.accept(rgb));
             float u=Math.clamp((mx-x)/(float)width,0,1),v=Math.clamp((my-y-2)/38f,0,1);
-            cross.setColor(Mth.hsvToRgb(u,Math.min(1,v*2),Math.min(1,2-v*2))&0xffffff);
+            apply.accept(Mth.hsvToRgb(u,Math.min(1,v*2),Math.min(1,2-v*2))&0xffffff);
         },null);
     }
 
