@@ -1,6 +1,5 @@
 package com.coflnet.ahflipper;
 
-import pingplus.voicechat.client.gui.air.AirDialog;
 import pingplus.voicechat.client.gui.air.AirUi;
 import pingplus.voicechat.client.gui.glass.GlassButtonRenderer;
 import com.coflnet.flipper.FlipperConfig;
@@ -22,7 +21,7 @@ import java.util.Locale;
  * sell price, the numbers in the middle and a coins/hour bar on the right. Uses the Bazaar
  * flipper's own analysis and filters (Bazaar Flips settings in the INVESTMENT tab).
  */
-public final class BazaarFlipScreen extends AirDialog {
+public final class BazaarFlipScreen extends MarketWindow {
     private static final int MAX_PANEL_WIDTH = 600;
     private static final int ROW_HEIGHT = 46;
     private static final int HEADER_HEIGHT = 74;
@@ -51,13 +50,18 @@ public final class BazaarFlipScreen extends AirDialog {
     }
 
     @Override
-    protected void initDialog() {
-        BazaarFlipTracker.start();
+    protected void layoutTable() {
         panelWidth = Math.max(420, Math.min(MAX_PANEL_WIDTH, width - 16));
         int rows = visibleRows();
         panelHeight = HEADER_HEIGHT + rows * ROW_HEIGHT + FOOTER_HEIGHT;
         panelX = Math.max(8, (width - panelWidth) / 2);
         panelY = Math.max(8, (height - panelHeight) / 2);
+    }
+
+    @Override
+    protected void initDialog() {
+        BazaarFlipTracker.start();
+        layoutTable();
         int footerY = panelY + panelHeight - 24;
         addRenderableWidget(actionButton(panelX + 8, footerY, 78, 18, () -> "Refresh",
                 BazaarFlipTracker::requestRefresh));
@@ -75,7 +79,7 @@ public final class BazaarFlipScreen extends AirDialog {
 
     @Override
     public void removed() {
-        BazaarFlipTracker.stop();
+        if (window()==null || !window().staysOn()) BazaarFlipTracker.stop();
         super.removed();
     }
 
@@ -126,7 +130,7 @@ public final class BazaarFlipScreen extends AirDialog {
         FlipperConfig cfg = FlipperMod.CONFIG;
         RenderUtils.drawRoundedRect(context, panelX, panelY, panelWidth, panelHeight, 6, 0xEE0B0B10);
         RenderUtils.drawRoundedRect(context, panelX + 6, panelY + 6, panelWidth - 12, 24, 4, 0xFF1B1B24);
-        RenderUtils.drawStringWithShadow(context, "§6Bazaar Flips", panelX + 12, panelY + 12, 0xFFFFFFFF);
+        tableTitle(context, "Bazaar Flips", panelX + 12, panelY + 12);
         RenderUtils.drawString(context, statusLine(snapshot), panelX + 100, panelY + 13, 0xFFB8B8C8);
         String bankroll = snapshot.bankroll <= 0 ? "Bankroll ?"
                 : "Bankroll " + fmt(snapshot.bankroll) + (snapshot.bankrollKnown ? "" : " §8(est.)");
@@ -142,11 +146,12 @@ public final class BazaarFlipScreen extends AirDialog {
 
         RenderUtils.drawString(context, com.coflnet.flipper.trading.Trader.modules(), panelX+12, panelY+48, 0xFFD0DED7);
         int tableTop = panelY + HEADER_HEIGHT - 12;
-        RenderUtils.drawString(context, "§8ITEM", panelX + 32, tableTop, 0xFF808080);
-        RenderUtils.drawString(context, "§8BUY ORDER → SELL OFFER · FLOW", panelX + 158, tableTop, 0xFF808080);
-        RenderUtils.drawString(context, "§8NUMBERS", middleX(), tableTop, 0xFF808080);
+        labelStrip(context, panelX, tableTop, panelWidth);
+        tableLabel(context, "ITEM", panelX + 32, tableTop);
+        tableLabel(context, "BUY ORDER → SELL OFFER · FLOW", panelX + 158, tableTop);
+        tableLabel(context, "NUMBERS", middleX(), tableTop);
         if (barWidth() > 0) {
-            RenderUtils.drawString(context, "§8COINS / HOUR", barX(), tableTop, 0xFF808080);
+            tableLabel(context, "COINS / HOUR", barX(), tableTop);
         }
 
         List<FlipAnalyzer.FlipPlan> top = snapshot.top;
@@ -202,13 +207,14 @@ public final class BazaarFlipScreen extends AirDialog {
         }
 
         int footerY = panelY + panelHeight - 50;
-        String footer = "§8Tax " + String.format(Locale.US, "%.2f%%", cfg.taxPercent)
+        String footer = "Tax " + String.format(Locale.US, "%.2f%%", cfg.taxPercent)
                 + " · Margin " + String.format(Locale.US, "%.1f–%.0f%%", cfg.minMarginPercent, cfg.maxMarginPercent)
                 + " · Vol ≥" + fmt(cfg.minWeeklyVolume) + "/w"
                 + " · Unit ≥" + fmt(cfg.minUnitCoins)
                 + " · Order ≥" + fmt(cfg.minOrderCoins)
                 + (cfg.minCoinsPerHour > 0 ? " · ≥" + fmt(cfg.minCoinsPerHour) + "/h" : "");
-        RenderUtils.drawString(context, footer, panelX + 12, footerY, 0xFF888888);
+        labelStrip(context, panelX, footerY, panelWidth);
+        tableLabel(context, footer, panelX + 12, footerY);
         if (BazaarFlipTracker.scanning()) {
             // no per-item progress from the analyzer: a running stripe instead of a bar
             int barWidth = panelWidth - 24;

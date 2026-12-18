@@ -11,6 +11,7 @@ import pingplus.voicechat.client.gui.glass.GlassStyle;
 import pingplus.voicechat.client.gui.air.AirUi;
 import pingplus.voicechat.client.gui.air.AirShapes;
 import pingplus.voicechat.client.gui.air.AirCanvas;
+import pingplus.voicechat.client.gui.SpatialPanel;
 import com.mojang.blaze3d.platform.cursor.CursorTypes;
 import java.io.IOException;
 import java.util.*;
@@ -37,6 +38,10 @@ public final class HudEditor {
     private static int screenWidth, screenHeight;
     private HudEditor() {}
     public static void register(Entry entry) { ENTRIES.put(entry.id(), entry); }
+    static Collection<Entry> entries() { return ENTRIES.values(); }
+    static SpatialPanel window(Entry e) {
+        return SpatialPanel.get("hud."+e.id(),e.label(),SpatialPanel.Kind.HUD);
+    }
     public static Map<String, HudLayout.Position> layoutSnapshot() { return LAYOUT.snapshot(); }
     public static void applyLayout(Map<String, HudLayout.Position> positions) {
         finish();
@@ -65,6 +70,11 @@ public final class HudEditor {
             g.nextStratum();
         }
         for (Entry e : ENTRIES.values()) if (e.visible().getAsBoolean()) {
+            var window=window(e);
+            if (window!=null && window.enabled()) {
+                drawWindow(e,window,g,mx,my,dt,editing,true);
+                continue;
+            }
             var b = bounds(e.id(), screenWidth, screenHeight);
             for (Button source : e.controls().get()) source.setFocused(proxy(source, b).isFocused());
             g.pose().pushMatrix();
@@ -116,12 +126,37 @@ public final class HudEditor {
                     8, screenHeight - 28, GlassStyle.MUTED, true);
         }
     }
+    static void drawWindow(Entry entry,SpatialPanel panel,GuiGraphicsExtractor g,int mx,int my,
+                           float dt,boolean editing,boolean available) {
+        int w=Math.max(1,entry.width().getAsInt()), h=Math.max(1,entry.height().getAsInt());
+        if (!available) { w=Math.max(w,150); h=Math.max(h,42); }
+        if (!panel.begin(g,w,h,!editing)) return;
+        try {
+            var pos=panel.local(mx,my);
+            boolean interactive=editing && !panel.arranging();
+            GlassStyle.textScale(Minecraft.getInstance().getWindow().getGuiScale()*panel.textScale());
+            if (available) {
+                entry.renderer().draw(g,interactive?(int)pos.x:-100,interactive?(int)pos.y:-100,dt,editing);
+            } else {
+                AirShapes.panel(g,0,0,w,h,7,AirCanvas.PANEL);
+                g.text(Minecraft.getInstance().font,GlassStyle.label(entry.label()),7,7,AirCanvas.TEXT,false);
+                g.text(Minecraft.getInstance().font,GlassStyle.label("Off or unavailable here"),7,23,AirCanvas.MUTED,false);
+            }
+            if (interactive) AirShapes.rim(g,-2,-2,w+4,h+4,5,panel.contains(mx,my)?AirCanvas.ICE:0x7daccbf4);
+        } finally {
+            GlassStyle.textScale(0);
+            panel.end(g);
+        }
+    }
+
     public static List<Button> controls() {
         if (!active()) return List.of();
         var window = Minecraft.getInstance().getWindow();
         screenWidth = window.getGuiScaledWidth(); screenHeight = window.getGuiScaledHeight();
         List<Button> result = new ArrayList<>();
         for (Entry e : ENTRIES.values()) if (e.visible().getAsBoolean()) {
+            var panel=window(e);
+            if (panel!=null && panel.enabled()) continue;
             var b = bounds(e.id(), screenWidth, screenHeight);
             for (Button source : e.controls().get()) result.add(proxy(source, b));
         }
@@ -145,10 +180,15 @@ public final class HudEditor {
         @Override public void onPress(InputWithModifiers input) { if (source.active) source.onPress(input); }
         @Override protected void extractContents(GuiGraphicsExtractor g, int mx, int my, float dt) {}
     }
-    private static Entry hit(double mx, double my) {
+    static Entry hit(double mx, double my) {
         if (!active()) return null;
         var entries = new ArrayList<>(ENTRIES.values()); Collections.reverse(entries);
         for (Entry e : entries) if (e.visible().getAsBoolean()) {
+            var panel=window(e);
+            if (panel!=null && panel.enabled()) {
+                if (panel.contains(mx,my)) return e;
+                continue;
+            }
             var b = bounds(e.id(), screenWidth, screenHeight);
             if (mx >= b.x() - 3 && mx <= b.right() + 4 && my >= b.y() - 3 && my <= b.bottom() + 4) return e;
         }
@@ -158,6 +198,18 @@ public final class HudEditor {
         screenWidth = screen.width; screenHeight = screen.height;
         Entry e = hit(event.x(), event.y());
         if (e == null) return false;
+        var panel=window(e);
+        if (panel!=null && (panel.enabled() || event.button()==2) && screen instanceof HudEditorScreen editor) {
+            if (event.button()==0 && panel.enabled()) {
+                var p=panel.local(event.x(),event.y());
+                for (var button:e.controls().get()) if (button.isMouseOver(p.x,p.y)) {
+                    button.mouseClicked(new MouseButtonEvent(p.x,p.y,event.buttonInfo()),doubleClick);
+                    return true;
+                }
+            }
+            editor.arrange(e);
+            return true;
+        }
         if (event.button() == 1) { LAYOUT.reset(e.id()); save(); return true; }
         if (event.button() != 0) return true;
         var b = bounds(e.id(), screenWidth, screenHeight);
@@ -187,6 +239,8 @@ public final class HudEditor {
     }
     public static boolean scroll(double mx, double my, double amount) {
         Entry e = hit(mx, my); if (e == null || amount == 0) return false;
+        var panel=window(e);
+        if (panel!=null && panel.enabled()) return false;
         var b = bounds(e.id(), screenWidth, screenHeight);
         LAYOUT.place(e.id(), b.x(), b.y(), b.scale() + Math.signum(amount) * .1, screenWidth, screenHeight, e.width().getAsInt(), e.height().getAsInt(), e.growDown());
         save(); return true;

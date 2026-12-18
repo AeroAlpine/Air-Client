@@ -83,7 +83,7 @@ final class AirOverlay {
     void choice(Choice choice,int x,int y) {
         begin(Mode.CHOICE,choice.name(),"");
         anchored=true;
-        atX=x; atY=y;
+        atX=AirUi.spatial()?ui.pointerX:x; atY=AirUi.spatial()?ui.pointerY:y;
         for(var value:choice.options()) {
             boolean current=value.equals(choice.get().get());
             if(current) selected=rows.size();
@@ -93,7 +93,7 @@ final class AirOverlay {
     void menu(String name,List<Command> commands,boolean context) {
         begin(Mode.MENU,name,"");
         anchored=context;
-        atX=ui.mx; atY=ui.my;
+        atX=ui.pointerX; atY=ui.pointerY;
         this.commands=commands;
         filter();
     }

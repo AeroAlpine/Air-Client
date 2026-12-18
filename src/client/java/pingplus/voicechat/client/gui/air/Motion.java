@@ -26,7 +26,7 @@ public final class Motion {
             long now = System.nanoTime();
             double elapsed = (now - previous) * 1e-9;
             previous = now;
-            return AirUi.reduced() ? 1 : elapsed;
+            return AirUi.reduced() ? 1 : elapsed*AirStyle.SPEED.factor();
         }
     }
 }

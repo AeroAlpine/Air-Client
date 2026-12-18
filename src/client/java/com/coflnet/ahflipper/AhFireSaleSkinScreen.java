@@ -1,6 +1,5 @@
 package com.coflnet.ahflipper;
 
-import pingplus.voicechat.client.gui.air.AirDialog;
 import pingplus.voicechat.client.gui.air.AirUi;
 import pingplus.voicechat.client.gui.glass.GlassButtonRenderer;
 import com.coflnet.flipper.trading.ScreenUtil;
@@ -15,7 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-public final class AhFireSaleSkinScreen extends AirDialog {
+public final class AhFireSaleSkinScreen extends MarketWindow {
     public enum Mode {
         SCAN, BACKTEST, COMPS
     }
@@ -30,6 +29,13 @@ public final class AhFireSaleSkinScreen extends AirDialog {
     private int panelWidth;
     private int panelHeight;
     private Mode mode;
+    static final AhFireSaleSkinScreen PREVIEW = new AhFireSaleSkinScreen();
+
+    @Override
+    public void removed() {
+        PREVIEW.mode = mode;
+        super.removed();
+    }
 
     public AhFireSaleSkinScreen() {
         this(Mode.SCAN);
@@ -54,12 +60,17 @@ public final class AhFireSaleSkinScreen extends AirDialog {
     }
 
     @Override
-    protected void initDialog() {
+    protected void layoutTable() {
         panelWidth = Math.max(460, Math.min(MAX_PANEL_WIDTH, width - 16));
         int rows = visibleRows();
         panelHeight = HEADER_HEIGHT + rows * ROW_HEIGHT + FOOTER_HEIGHT;
         panelX = Math.max(8, (width - panelWidth) / 2);
         panelY = Math.max(8, (height - panelHeight) / 2);
+    }
+
+    @Override
+    protected void initDialog() {
+        layoutTable();
         int buttonY = panelY + panelHeight - 24;
         int modeY = panelY + panelHeight - 56;
         addRenderableWidget(actionButton(panelX + 8, modeY, 68, 18, "Scan",
@@ -156,12 +167,11 @@ public final class AhFireSaleSkinScreen extends AirDialog {
         RenderUtils.drawRoundedRect(context, panelX + 6, panelY + 6,
                 panelWidth - 12, 24, 4, 0xFF1B1B24);
         String title = switch (mode) {
-            case BACKTEST -> "\u00a76Fire Sale Backtest";
-            case COMPS -> "\u00a76New Fire Sale Skins \u00b7 Comps";
-            default -> "\u00a76Fire Sale Skins";
+            case BACKTEST -> "Fire Sale Backtest";
+            case COMPS -> "New Fire Sale Skins \u00b7 Comps";
+            default -> "Fire Sale Skins";
         };
-        RenderUtils.drawStringWithShadow(context, title, panelX + 12, panelY + 12,
-                0xFFFFFFFF);
+        tableTitle(context, title, panelX + 12, panelY + 12);
         RenderUtils.drawString(context, statusLine(), panelX + 170, panelY + 13,
                 0xFFB8B8C8);
         long bankroll = AhFireSaleSkinTracker.snapshot().bankroll;
@@ -170,6 +180,7 @@ public final class AhFireSaleSkinScreen extends AirDialog {
                 panelX + panelWidth - 110, panelY + 13, 0xFFB8B8C8);
 
         int tableTop = panelY + HEADER_HEIGHT - 12;
+        if (mode != Mode.BACKTEST) labelStrip(context, panelX, tableTop, panelWidth);
         if (mode == Mode.SCAN) {
             drawScanHeader(context, tableTop);
             drawScan(context);
@@ -183,13 +194,11 @@ public final class AhFireSaleSkinScreen extends AirDialog {
     }
 
     private void drawScanHeader(GuiGraphicsExtractor context, int tableTop) {
-        RenderUtils.drawString(context, "\u00a78SKIN", panelX + 32, tableTop, 0xFF808080);
-        RenderUtils.drawString(context, "\u00a78BUY \u2192 TARGET \u00b7 TREND",
-                panelX + 158, tableTop, 0xFF808080);
-        RenderUtils.drawString(context, "\u00a78NUMBERS", middleX(), tableTop, 0xFF808080);
+        tableLabel(context, "SKIN", panelX + 32, tableTop);
+        tableLabel(context, "BUY \u2192 TARGET \u00b7 TREND", panelX + 158, tableTop);
+        tableLabel(context, "NUMBERS", middleX(), tableTop);
         if (graphWidth() > 0) {
-            RenderUtils.drawString(context, "\u00a78PRICE HISTORY", graphX(),
-                    tableTop, 0xFF808080);
+            tableLabel(context, "PRICE HISTORY", graphX(), tableTop);
         }
     }
 
@@ -331,11 +340,9 @@ public final class AhFireSaleSkinScreen extends AirDialog {
     }
 
     private void drawCompsHeader(GuiGraphicsExtractor context, int tableTop) {
-        RenderUtils.drawString(context, "\u00a78NEW SKIN", panelX + 32, tableTop,
-                0xFF808080);
-        RenderUtils.drawString(context, "\u00a78BUY \u2192 COMP TARGET \u00b7 ROI",
-                panelX + 158, tableTop, 0xFF808080);
-        RenderUtils.drawString(context, "\u00a78COMPS", middleX(), tableTop, 0xFF808080);
+        tableLabel(context, "NEW SKIN", panelX + 32, tableTop);
+        tableLabel(context, "BUY \u2192 COMP TARGET \u00b7 ROI", panelX + 158, tableTop);
+        tableLabel(context, "COMPS", middleX(), tableTop);
     }
 
     private void drawComps(GuiGraphicsExtractor context) {
@@ -401,13 +408,13 @@ public final class AhFireSaleSkinScreen extends AirDialog {
     private void drawFooter(GuiGraphicsExtractor context) {
         int footerY = panelY + panelHeight - 76;
         String footer = switch (mode) {
-            case BACKTEST -> "\u00a78Walk-forward on market daily history \u00b7 Fee "
+            case BACKTEST -> "Walk-forward on market daily history \u00b7 Fee "
                     + String.format(Locale.US, "%.1f%%", AhFlipperMod.CONFIG.ahFeePercent)
                     + " \u00b7 Apply copies the recommendation into the filters";
-            case COMPS -> "\u00a78Comps = same-age returns of recent skins "
+            case COMPS -> "Comps = same-age returns of recent skins "
                     + "\u00b7 Fee " + String.format(Locale.US, "%.1f%%",
                     AhFlipperMod.CONFIG.ahFeePercent);
-            default -> "\u00a78Min age " + AhFlipperMod.CONFIG.fireSaleMinAgeDays
+            default -> "Min age " + AhFlipperMod.CONFIG.fireSaleMinAgeDays
                     + "d \u00b7 Fee "
                     + String.format(Locale.US, "%.1f%%", AhFlipperMod.CONFIG.ahFeePercent)
                     + " \u00b7 Slippage " + String.format(Locale.US, "%.0f%%",
@@ -415,7 +422,8 @@ public final class AhFireSaleSkinScreen extends AirDialog {
                     + " \u00b7 Min ROI " + String.format(Locale.US, "%.0f%%",
                     AhFlipperMod.CONFIG.fireSaleMinRoiPercent);
         };
-        RenderUtils.drawString(context, footer, panelX + 12, footerY, 0xFF888888);
+        labelStrip(context, panelX, footerY, panelWidth);
+        tableLabel(context, footer, panelX + 12, footerY);
         AhFireSaleSkinTracker.Snapshot snapshot = AhFireSaleSkinTracker.snapshot();
         if (mode == Mode.SCAN && snapshot.scanning && snapshot.totalSkins > 0) {
             int barWidth = panelWidth - 24;

@@ -48,17 +48,33 @@ public final class AirField {
     }
 
     public void draw(AirCanvas c,int x,int cy,int w,String hint,double seconds) {
+        draw(c,x,cy,w,hint,seconds,false);
+    }
+
+    public void draw(AirCanvas c,int x,int cy,int w,String hint,double seconds,boolean projected) {
         start=x;
         int pos=c.width(text.substring(0,editor.getCursorPos()),BODY,false);
         int end=c.width(text.substring(0,editor.getSelectionPos()),BODY,false);
         offset=Math.clamp(offset,Math.max(0,pos-w+3),pos);
         float px=caret.step(pos-offset,seconds,62), ax=anchor.step(end-offset,seconds,62);
-        c.g.enableScissor(x-1,cy-10,x+w,cy+10);
+        if (!projected) c.g.enableScissor(x-1,cy-10,x+w,cy+10);
+        px=Math.clamp(px,0,w);
+        ax=Math.clamp(ax,0,w);
         if (focused && Math.abs(px-ax)>.5) c.box(x+Math.min(px,ax),cy-7,Math.abs(px-ax),14,1,0x5971ceff);
         if (text.isEmpty()) c.line(hint,x+1,cy,w-2,BODY,false,MUTED);
-        else c.text(text,x-offset,cy,BODY,false,TEXT);
+        else if (projected) {
+            int first=0,skip=0;
+            while (first<text.length() && skip<offset) {
+                first=text.offsetByCodePoints(first,1);
+                skip=c.width(text.substring(0,first),BODY,false);
+            }
+            int last=text.length();
+            while (last>first && c.width(text.substring(first,last),BODY,false)>w+offset-skip)
+                last=text.offsetByCodePoints(last,-1);
+            c.text(text.substring(first,last),x+skip-offset,cy,BODY,false,TEXT);
+        } else c.text(text,x-offset,cy,BODY,false,TEXT);
         if (focused && (AirUi.reduced() || (System.nanoTime()-blink)%1_050_000_000L<615_000_000L))
             c.box(x+px,cy-6,1,12,.5f,ICE);
-        c.g.disableScissor();
+        if (!projected) c.g.disableScissor();
     }
 }

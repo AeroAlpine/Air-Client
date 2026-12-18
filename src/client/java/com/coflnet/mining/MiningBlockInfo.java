@@ -16,12 +16,17 @@ final class MiningBlockInfo {
     private MiningBlockInfo() {
     }
 
-    static void render(GuiGraphicsExtractor g) {
+    private static String label="";
+    private static int color;
+
+    static int width() { return Minecraft.getInstance().font.width(label)+12; }
+
+    static boolean visible() {
         Minecraft mc = Minecraft.getInstance();
         if (!PlayerSettings.miningOres || !PlayerSettings.miningBlockInfo || mc.player == null
-                || mc.gui.screen() != null || !MiningState.inMiningIsland()) return;
+                || mc.gui.screen() != null || !MiningState.inMiningIsland()) return false;
         MiningBlock block = MiningFeatures.targetBlock(mc);
-        if (block == null) return;
+        if (block == null) return false;
         StringBuilder text = new StringBuilder(block.label).append("  ").append(block.strength);
         double speed = MiningState.miningSpeed();
         int ticks = block.ticks(speed);
@@ -32,14 +37,16 @@ final class MiningBlockInfo {
         }
         long measured = MiningFeatures.stats().avgMs(block);
         if (measured > 0) text.append("  ·  ⌀ ").append(String.format(Locale.ROOT, "%.2fs", measured / 1000.0));
-        String s = text.toString();
-        int w = mc.font.width(s) + 12;
-        int x = (g.guiWidth() - w) / 2;
-        int y = g.guiHeight() / 2 + 14;
+        label=text.toString();
+        color=block.color;
+        return true;
+    }
+
+    static void render(GuiGraphicsExtractor g) {
         g.nextStratum();
-        GlassStyle.surface(g, x, y, w, 14, .85f, .08f, false);
+        GlassStyle.surface(g,0,0,width(),14,.85f,.08f,false);
         g.nextStratum();
-        g.fill(x + 3, y + 4, x + 5, y + 10, block.color);
-        g.text(mc.font, s, x + 8, y + 3, GlassStyle.TEXT, false);
+        g.fill(3,4,5,10,color);
+        g.text(Minecraft.getInstance().font,label,8,3,GlassStyle.TEXT,false);
     }
 }
