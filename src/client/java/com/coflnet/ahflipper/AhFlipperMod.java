@@ -27,6 +27,7 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 import org.lwjgl.glfw.GLFW;
 
@@ -3168,7 +3169,8 @@ public class AhFlipperMod {
 
     private static void buyFlow(String id, long expectedProfit, boolean auto, boolean alreadyOpen,
                                 boolean prevalidated, long expectedValue, boolean premium) {
-        BooleanSupplier canClick = () -> !premium || canBuyPremiumSupport();
+        BooleanSupplier stopped = abortWhenStopped();
+        BooleanSupplier canClick = () -> !stopped.getAsBoolean() && (!premium || canBuyPremiumSupport());
         if (!canClick.getAsBoolean()) {
             return;
         }
@@ -3222,11 +3224,8 @@ public class AhFlipperMod {
                 ScreenUtil.closeCurrentScreen();
                 return;
             }
-            long price = waitForBuyPrice(auto || prevalidated ? 3000 : 1500);
-            if (price <= 0) {
-                price = AhScreenUtil.currentPrice();
-            }
-            if (price <= 0) {
+            AhPurchaseConfirmation.Listing listing = waitForBuyListing(auto || prevalidated ? 3000 : 1500);
+            if (listing == null) {
                 if (AhScreenUtil.currentAuctionUnavailable()) {
                     System.out.println("[AH-Flipper] Auktion nicht mehr verfügbar - schließe sofort: " + id);
                     ScreenUtil.closeCurrentScreen();
@@ -3237,6 +3236,7 @@ public class AhFlipperMod {
                 AhScreenUtil.dumpScreen();
                 return;
             }
+            long price = listing.price();
             System.out.println("[AH-Flipper] Preis=" + price);
             long bankroll = purseBefore > 0 ? purseBefore - CONFIG.reserveCoins : -1;
             if (bankroll > 0 && CONFIG.maxBankrollCoins > 0) {
@@ -3250,7 +3250,7 @@ public class AhFlipperMod {
                 message("\u00a7cPrice above " + Math.round(CONFIG.maxBankFractionPerOrder * 100) + "% of bankroll (\u00a7f" + ScreenUtil.formatCoins(maxPrice) + "\u00a7c) - skipped.");
                 return;
             }
-            AhItem item = AhItem.resolveCofl(AhScreenUtil.currentItem(13), 4000);
+            AhItem item = AhItem.resolveCofl(listing.item(), 4000);
             if (item.tag.isBlank()) {
                 message("\u00a7cItem tag not detected - cancelled.");
                 AhScreenUtil.dumpScreen();
@@ -3317,93 +3317,51 @@ public class AhFlipperMod {
             recoveryValue = resale;
             recoveryPrice = price;
             PriorityAccess.applyDelay();
-            // "Confirm Purchase" is clicked on the client thread as soon as its items arrive,
-            // up to the highest price that still passes the checks below.
             long confirmLimit = premium
                     ? Math.max(1L, Math.round(price * 1.01))
                     : Math.round(net / (1.0 + minProfit / 100.0));
             if (!premium && expectedProfit > 0) {
                 confirmLimit = Math.min(confirmLimit, net - Math.round(expectedProfit * 0.5));
             }
-            if (!canClick.getAsBoolean()) {
-                ScreenUtil.closeCurrentScreen();
-                return;
+            if (maxPrice > 0) {
+                confirmLimit = Math.min(confirmLimit, maxPrice);
             }
-            confirmAt = System.currentTimeMillis();
-            AhInstantConfirm.arm(Math.max(1L, confirmLimit), 30_000L, canClick);
-            boolean buyClicked = spamBuyButton(canClick);
-            if (AhInstantConfirm.clickedAt() > 0) {
-                purchaseAttempted = true;
-            } else if (!buyClicked) {
-                AhInstantConfirm.disarm();
-            }
-            if (!canClick.getAsBoolean() && !purchaseAttempted) {
-                ScreenUtil.closeCurrentScreen();
-                return;
-            }
-            if (!buyClicked && !purchaseAttempted) {
-                // The buy button never got through, so nothing can have been
-                // bought: no claim/recovery run afterwards.
+            AbstractContainerScreen<?> confirmScreen = spamBuyButton(listing, canClick);
+            if (confirmScreen == null) {
                 String reason = buyGiveUpReason;
                 System.out.println("[AH-Flipper] Kaufbutton nicht aktiv (" + reason + ")");
                 message(switch (reason) {
                     case "sold" -> "\u00a7eSomeone else bought it first - cancelled.";
-                    case "closed" -> "\u00a7cAuction view closed - cancelled.";
+                    case "closed" -> "\u00a7cAuction view closed or changed - cancelled.";
                     case "timeout" -> "\u00a7cBuy button stayed inactive for " + (BUY_SPAM_MS / 1000) + "s - cancelled.";
                     default -> "\u00a7cBuy button not active - cancelled.";
                 });
                 AhScreenUtil.dumpScreen();
-                ScreenUtil.closeCurrentScreen();
                 return;
             }
-            long confirmPrice = AhInstantConfirm.clickedPrice();
-            if (AhInstantConfirm.clickedAt() <= 0) {
-                confirmPrice = AhScreenUtil.currentPriceAt(11);
-                if (confirmPrice <= 0) {
-                    confirmPrice = AhScreenUtil.currentPrice();
-                }
+
+            ConfirmClick confirmation = confirmPurchase(confirmScreen, listing, confirmLimit, canClick);
+            if (confirmation == null) {
+                message("§cConfirmation did not match the evaluated auction or price limit - cancelled.");
+                ScreenUtil.sync(() -> {
+                    if (Minecraft.getInstance().gui.screen() == confirmScreen) {
+                        confirmScreen.onClose();
+                    }
+                    return null;
+                });
+                return;
             }
-            if (AhInstantConfirm.clickedAt() > 0) {
-                // Already confirmed at a price below the limit: only the numbers change.
-                if (confirmPrice > 0 && confirmPrice != price) {
-                    profit = Math.round(resale * (1.0 - feeFraction)) - confirmPrice;
-                    profitPercent = profit * 100.0 / confirmPrice;
-                    price = confirmPrice;
-                    recoveryPrice = price;
-                }
-            } else if (confirmPrice > 0 && confirmPrice != price) {
-                long confirmProfit = Math.round(resale * (1.0 - feeFraction)) - confirmPrice;
-                double confirmPercent = confirmProfit * 100.0 / confirmPrice;
-                System.out.println("[AH-Flipper] Confirm-Preis " + confirmPrice
-                        + " weicht ab (Screen " + price + ") -> "
-                        + String.format(java.util.Locale.US, "%.1f%%", confirmPercent));
-                if (confirmPercent < minProfit
-                        || (expectedProfit > 0 && confirmProfit < expectedProfit * 0.5)) {
-                    AhInstantConfirm.disarm();
-                    message("§cConfirm price " + ScreenUtil.formatCoins(confirmPrice) + " makes the purchase unprofitable - cancelled.");
-                    ScreenUtil.closeCurrentScreen();
-                    return;
-                }
-                price = confirmPrice;
-                profit = confirmProfit;
-                profitPercent = confirmPercent;
-                recoveryPrice = price;
-            }
-            // From here on a purchase may really happen (confirm clicked), so a
-            // failure has to be followed by a look at what Hypixel answered.
-            // confirmAt stays at the moment the instant confirm was armed: its click may
-            // already have been answered.
             purchaseAttempted = true;
-            if (!spamConfirmButton(canClick)) {
-                System.out.println("[AH-Flipper] Confirm Purchase nicht bestätigt");
+            confirmAt = confirmation.at();
+            price = confirmation.price();
+            recoveryPrice = price;
+            profit = net - price;
+            BuyOutcome outcome = waitForBuyOutcome(confirmAt, 4_000L);
+            if (outcome == BuyOutcome.UNKNOWN && Boolean.TRUE.equals(ScreenUtil.sync(
+                    () -> Minecraft.getInstance().gui.screen() == confirmScreen))) {
                 message("§cConfirmation did not go through.");
-                AhScreenUtil.dumpScreen();
                 return;
             }
-            // The confirm menu closing proves nothing: when someone else was faster
-            // it closes too ("Escrow refunded"). Treating that as a purchase made
-            // the bot look for an item that never existed, over and over.
-            BuyOutcome outcome = waitForBuyOutcome(confirmAt, 4_000L);
             purchaseSucceeded = true;
             if (outcome == BuyOutcome.FAILED) {
                 System.out.println("[AH-Flipper] Kauf nicht zustande gekommen: id=" + id);
@@ -3464,7 +3422,6 @@ public class AhFlipperMod {
             System.out.println("[AH-Flipper] buyFlow Fehler: " + e);
             message("\u00a7cPurchase failed: " + e.getMessage());
         } finally {
-            AhInstantConfirm.disarm();
             if (purchaseAttempted && !purchaseSucceeded) {
                 // The confirm menu never closed or the flow crashed: only the chat
                 // can tell whether the purchase happened.
@@ -4104,23 +4061,24 @@ public class AhFlipperMod {
         return false;
     }
 
-    private static int findConfirmPurchaseSlot() {
-        Integer slot = AhScreenUtil.findSlotWithText("confirm purchase", 0, 53);
-        if (slot != null && slot >= 0) {
-            return slot;
-        }
-        return AhScreenUtil.currentScreen() == AhScreenUtil.AhScreen.CONFIRM_PURCHASE ? 11 : -1;
-    }
-
-    private static boolean isConfirmPurchaseScreen() {
-        return findConfirmPurchaseSlot() >= 0;
+    private static AhPurchaseConfirmation.Listing waitForBuyListing(long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        do {
+            AhPurchaseConfirmation.Listing listing = ScreenUtil.sync(AhPurchaseConfirmation::readListing);
+            if (listing != null || AhScreenUtil.currentAuctionUnavailable()) {
+                return listing;
+            }
+            ScreenUtil.sleep(10);
+        } while (System.currentTimeMillis() < end);
+        return null;
     }
 
     /** One buy-button click: what the screen showed, and where it was clicked. */
-    private record BuyClick(int state, int slot, boolean cooldown) {
+    private record BuyClick(int state, int slot, boolean cooldown, AbstractContainerScreen<?> confirmation) {
         static final int CONFIRM = 0;
         static final int LEFT_VIEW = 1;
         static final int CLICKED = 2;
+        static final int CHANGED = 3;
     }
 
     /**
@@ -4131,171 +4089,136 @@ public class AhFlipperMod {
         return clicks >= 6 && clicks % 2 == 1;
     }
 
-    /**
-     * How long the buy button is spammed (grace period of fresh BIN auctions). 25 s gave up
-     * 10-20 s too early.
-     */
+    /** How long to wait through the grace period of fresh BIN auctions. */
     private static final long BUY_SPAM_MS = 45_000L;
     /** Why the last spamBuyButton() gave up (for the chat message). */
     private static volatile String buyGiveUpReason = "";
 
-    private static boolean spamBuyButton(BooleanSupplier canClick) {
+    private static AbstractContainerScreen<?> spamBuyButton(AhPurchaseConfirmation.Listing listing,
+                                                            BooleanSupplier canClick) {
         buyGiveUpReason = "";
         long start = System.currentTimeMillis();
         long deadline = start + BUY_SPAM_MS;
         long lastUnavailableCheck = start;
+        long leftViewAt = 0;
         boolean loggedCooldown = false;
         int clicks = 0;
-        while (running && canClick.getAsBoolean() && System.currentTimeMillis() <= deadline) {
-            if (AhInstantConfirm.clickedAt() > 0) {
-                return true; // confirm already clicked on the client thread
-            }
+        while (canClick.getAsBoolean() && System.currentTimeMillis() <= deadline) {
             long now = System.currentTimeMillis();
             if (now - lastUnavailableCheck >= 500) {
                 lastUnavailableCheck = now;
                 if (AhScreenUtil.currentAuctionUnavailable()) {
-                    System.out.println("[AH-Flipper] Kauf abgebrochen: "
-                            + "Auktion nicht mehr verfügbar");
                     buyGiveUpReason = "sold";
-                    return false;
+                    return null;
                 }
             }
             final boolean left = useLeftClick(clicks);
-            // Read the screen and click in the same client-thread task: one frame per click
-            // instead of four or five (50 ms each with a background window).
             BuyClick click = ScreenUtil.sync(() -> {
-                if (!canClick.getAsBoolean()) {
+                if (!canClick.getAsBoolean() || System.currentTimeMillis() > deadline) {
                     return null;
                 }
-                if (isConfirmPurchaseScreen()) {
-                    return new BuyClick(BuyClick.CONFIRM, -1, false);
+                Minecraft client = Minecraft.getInstance();
+                Screen screen = client.gui.screen();
+                if (screen == null) {
+                    return new BuyClick(BuyClick.LEFT_VIEW, -1, false, null);
                 }
-                if (AhScreenUtil.currentScreen() != AhScreenUtil.AhScreen.BIN_VIEW) {
-                    return new BuyClick(BuyClick.LEFT_VIEW, -1, false);
+                if (!(screen instanceof AbstractContainerScreen<?> container) || client.player == null
+                        || client.player.containerMenu != container.getMenu()) {
+                    return new BuyClick(BuyClick.CHANGED, -1, false, null);
+                }
+                AhScreenUtil.AhScreen kind = AhScreenUtil.currentScreen();
+                if (kind == AhScreenUtil.AhScreen.CONFIRM_PURCHASE) {
+                    return new BuyClick(BuyClick.CONFIRM, -1, false, container);
+                }
+                if (kind == AhScreenUtil.AhScreen.BIN_VIEW && AhScreenUtil.itemAt(container, 13).isEmpty()) {
+                    return new BuyClick(BuyClick.LEFT_VIEW, -1, false, null);
+                }
+                if (kind != AhScreenUtil.AhScreen.BIN_VIEW || !listing.matchesView(container)) {
+                    return new BuyClick(BuyClick.CHANGED, -1, false, null);
                 }
                 int buySlot = findBuyButtonSlot();
                 boolean cooldown = false;
                 if (buySlot < 0) {
                     buySlot = findBuyCooldownSlot();
-                    cooldown = buySlot >= 0;
+                    cooldown = true;
                 }
                 if (buySlot < 0) {
                     buySlot = 31;
-                    cooldown = true;
                 }
-                if (left) {
-                    ScreenUtil.clickNow(buySlot, 0);
-                } else {
-                    ScreenUtil.middleClickNow(buySlot);
-                }
-                return new BuyClick(BuyClick.CLICKED, buySlot, cooldown);
+                boolean sent = left ? ScreenUtil.clickNow(buySlot, 0) : ScreenUtil.middleClickNow(buySlot);
+                return sent ? new BuyClick(BuyClick.CLICKED, buySlot, cooldown, null) : null;
             });
             if (click == null) {
+                return null;
+            }
+            if (click.state() == BuyClick.CONFIRM) {
+                // A confirmation opened by hand before our first Buy click does not belong to this flow.
+                return clicks > 0 ? click.confirmation() : null;
+            }
+            if (click.state() == BuyClick.CHANGED) {
+                buyGiveUpReason = "closed";
+                return null;
+            }
+            if (click.state() == BuyClick.LEFT_VIEW) {
+                // The server can briefly close the BIN view before showing the confirmation.
+                if (leftViewAt == 0) {
+                    leftViewAt = now;
+                }
+                if (clicks == 0 || now - leftViewAt >= 3_000L) {
+                    buyGiveUpReason = "closed";
+                    return null;
+                }
                 ScreenUtil.sleep(20);
                 continue;
             }
-            if (click.state() == BuyClick.CONFIRM) {
-                return true;
-            }
-            if (click.state() == BuyClick.LEFT_VIEW) {
-                // When the grace period ends the BIN view is replaced by
-                // "Confirm Purchase"; for a moment neither is open. Hypixel also
-                // reopens the BIN view now and then: then keep spamming.
-                long viewDeadline = System.currentTimeMillis() + 3_000L;
-                boolean binBack = false;
-                while (canClick.getAsBoolean() && System.currentTimeMillis() < viewDeadline) {
-                    if (AhInstantConfirm.clickedAt() > 0 || isConfirmPurchaseScreen()) {
-                        return true;
-                    }
-                    if (AhScreenUtil.currentScreen() == AhScreenUtil.AhScreen.BIN_VIEW) {
-                        binBack = true;
-                        break;
-                    }
-                    ScreenUtil.sleep(20);
-                }
-                if (!binBack) {
-                    buyGiveUpReason = "closed";
-                    return AhInstantConfirm.clickedAt() > 0;
-                }
-                continue;
-            }
+            leftViewAt = 0;
             clicks++;
             if (click.cooldown() && !loggedCooldown) {
-                deadline = Math.max(deadline, start + BUY_SPAM_MS);
                 System.out.println("[AH-Flipper] Buy-Cooldown: spame Slot " + click.slot()
                         + " mit 30-35 CPS fuer " + (BUY_SPAM_MS / 1000) + "s");
                 loggedCooldown = true;
             }
             ScreenUtil.sleep(click.cooldown() ? cooldownClickDelay() : clickDelay());
         }
-        if (System.currentTimeMillis() > deadline) {
-            buyGiveUpReason = "timeout";
-        }
-        return AhInstantConfirm.clickedAt() > 0
-                || AhScreenUtil.currentScreen() == AhScreenUtil.AhScreen.CONFIRM_PURCHASE;
+        buyGiveUpReason = "timeout";
+        return null;
     }
 
-    private static boolean waitForConfirmPurchase(long timeoutMs) {
-        long end = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < end) {
-            if (AhInstantConfirm.clickedAt() > 0
-                    || isConfirmPurchaseScreen()
-                    || AhScreenUtil.currentScreen() == AhScreenUtil.AhScreen.CONFIRM_PURCHASE) {
-                return true;
+    private record ConfirmClick(long at, long price) {
+    }
+
+    private static final ConfirmClick CONFIRM_LOADING = new ConfirmClick(0, 0);
+
+    private static ConfirmClick confirmPurchase(AbstractContainerScreen<?> screen,
+                                                 AhPurchaseConfirmation.Listing listing,
+                                                 long maxPrice, BooleanSupplier canClick) {
+        long deadline = System.currentTimeMillis() + 3_000L;
+        while (canClick.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            ConfirmClick result = ScreenUtil.sync(() -> {
+                Minecraft client = Minecraft.getInstance();
+                if (!canClick.getAsBoolean() || System.currentTimeMillis() >= deadline
+                        || client.gui.screen() != screen || client.player == null
+                        || client.player.containerMenu != screen.getMenu()
+                        || !(screen.getMenu() instanceof ChestMenu chest)) {
+                    return null;
+                }
+                AhPurchaseConfirmation.Offer offer = AhPurchaseConfirmation.inspect(
+                        chest.getContainer(), screen.getTitle().getString(), listing, maxPrice);
+                if (offer == AhPurchaseConfirmation.LOADING) {
+                    return CONFIRM_LOADING;
+                }
+                if (offer == AhPurchaseConfirmation.REJECTED) {
+                    return null;
+                }
+                long now = System.currentTimeMillis();
+                return ScreenUtil.clickNow(offer.slot(), 0) ? new ConfirmClick(now, offer.price()) : null;
+            });
+            if (result != CONFIRM_LOADING) {
+                return result;
             }
             ScreenUtil.sleep(20);
         }
-        return AhInstantConfirm.clickedAt() > 0;
-    }
-
-    private static boolean spamConfirmButton(BooleanSupplier canClick) {
-        long deadline = System.currentTimeMillis() + 10_000;
-        long instant = AhInstantConfirm.clickedAt();
-        if (instant <= 0) {
-            // The instant click did not happen (no readable price): the worker clicks.
-            AhInstantConfirm.disarm();
-            instant = AhInstantConfirm.clickedAt();
-        }
-        int clicks = 0;
-        while (running && canClick.getAsBoolean() && System.currentTimeMillis() <= deadline) {
-            final boolean waitForInstant = instant > 0 && clicks == 0
-                    && System.currentTimeMillis() - instant < 300;
-            // Retries are left clicks, in case the menu ignored the middle click.
-            final boolean left = clicks > 0 || instant > 0;
-            Integer confirm = ScreenUtil.sync(() -> {
-                if (!canClick.getAsBoolean()) {
-                    return null;
-                }
-                int slot = findConfirmPurchaseSlot();
-                if (slot < 0) {
-                    return -1;
-                }
-                if (waitForInstant) {
-                    return -2; // the instant click is still on its way
-                }
-                if (left) {
-                    ScreenUtil.clickNow(slot, 0);
-                } else {
-                    ScreenUtil.middleClickNow(slot);
-                }
-                return slot;
-            });
-            if (confirm != null && confirm == -1) {
-                return true;
-            }
-            if (confirm == null || confirm == -2) {
-                ScreenUtil.sleep(20);
-                continue;
-            }
-            clicks++;
-            // The first click decides; a second one is only useful if the first
-            // came too early, and each extra one causes an error line + refund.
-            ScreenUtil.sleep(Math.max(250L, clickDelay()));
-        }
-        if (!canClick.getAsBoolean()) {
-            return AhInstantConfirm.clickedAt() > 0 || clicks > 0;
-        }
-        return findConfirmPurchaseSlot() < 0;
+        return null;
     }
 
     private static long clickDelay() {

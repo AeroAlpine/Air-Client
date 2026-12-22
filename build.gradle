@@ -206,6 +206,14 @@ tasks.register('ahValuationRulesTest', JavaExec) {
 }
 tasks.named('check') { dependsOn 'ahValuationRulesTest' }
 
+tasks.register('ahPurchaseConfirmationTest', JavaExec) {
+    dependsOn voiceTestClasses, clientClasses
+    classpath = sourceSets.voiceTest.runtimeClasspath
+    mainClass = 'com.coflnet.ahflipper.AhPurchaseConfirmationTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn 'ahPurchaseConfirmationTest' }
+
 tasks.register('bazaarChatEventTest', JavaExec) {
     dependsOn voiceTestClasses, clientClasses
     classpath = sourceSets.voiceTest.runtimeClasspath
