@@ -230,6 +230,14 @@ tasks.register('analyzerOfflineTest', JavaExec) {
 }
 tasks.named('check') { dependsOn 'analyzerOfflineTest' }
 
+tasks.register('bazaarSellPriceTest', JavaExec) {
+    dependsOn voiceTestClasses, clientClasses
+    classpath = sourceSets.voiceTest.runtimeClasspath
+    mainClass = 'com.coflnet.flipper.trading.BazaarSellPriceTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn 'bazaarSellPriceTest' }
+
 tasks.register('bazaarProfitTest', JavaExec) {
     dependsOn voiceTestClasses, clientClasses
     classpath = sourceSets.voiceTest.runtimeClasspath

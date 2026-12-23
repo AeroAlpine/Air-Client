@@ -531,28 +531,48 @@ public final class ScreenUtil {
             if (!(client.gui.screen() instanceof AbstractContainerScreen<?> container)) {
                 return false;
             }
-            if (client.player == null) {
-                return false;
-            }
-            ItemStack slot13 = itemAt(container, 13);
-            if (!slot13.isEmpty() && slot13.getCustomName() != null
-                    && fuzzyTextMatch(slot13.getCustomName().getString(), acceptContains)) {
-                client.gameMode.handleContainerInput(
-                        container.getMenu().containerId, 13, 0, ContainerInput.PICKUP, client.player);
-                return true;
-            }
-            int size = containerSize(container);
-            for (int i = 0; i < size; i++) {
-                ItemStack stack = itemAt(container, i);
-                if (!stack.isEmpty() && stack.getCustomName() != null
-                        && fuzzyTextMatch(stack.getCustomName().getString(), "Confirm")) {
-                    client.gameMode.handleContainerInput(
-                            container.getMenu().containerId, i, 0, ContainerInput.PICKUP, client.player);
-                    return true;
-                }
-            }
-            return false;
+            return clickNow(confirmSlot(container, acceptContains), 0);
         }));
+    }
+
+    private static int confirmSlot(AbstractContainerScreen<?> container, String action) {
+        ItemStack preferred = itemAt(container, 13);
+        if (!preferred.isEmpty() && preferred.getCustomName() != null
+                && fuzzyTextMatch(preferred.getCustomName().getString(), action)) {
+            return 13;
+        }
+        for (int i = 0; i < containerSize(container); i++) {
+            ItemStack stack = itemAt(container, i);
+            if (!stack.isEmpty() && stack.getCustomName() != null
+                    && fuzzyTextMatch(stack.getCustomName().getString(), "Confirm")) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    record SellConfirmation(double price, boolean clicked) {
+    }
+
+    /** Reads the price on the actual confirmation button and checks it on the click's client tick. */
+    static SellConfirmation clickSellConfirmation(Screen origin, java.util.function.DoublePredicate canSell) {
+        return sync(() -> {
+            Minecraft client = Minecraft.getInstance();
+            if (client.gui.screen() != origin || readScreen() != BzScreen.SELL_CONFIRM || client.player == null
+                    || !(client.gui.screen() instanceof AbstractContainerScreen<?> container)
+                    || client.player.containerMenu != container.getMenu()) {
+                return null;
+            }
+            int slot = confirmSlot(container, "Sell Offer");
+            if (slot < 0) {
+                return null;
+            }
+            double price = unitPrice(itemAt(container, slot));
+            if (price <= 0) {
+                return null;
+            }
+            return new SellConfirmation(price, canSell.test(price) && clickNow(slot, 0));
+        });
     }
 
     public static boolean clickOrderSlotByIndex(int slot, String displayName, boolean sellSide, int button) {
@@ -1249,33 +1269,39 @@ public final class ScreenUtil {
             if (!(client.gui.screen() instanceof AbstractContainerScreen<?> container)) {
                 return -1.0;
             }
-            java.util.regex.Pattern unit = java.util.regex.Pattern
-                    .compile("(?i)unit price:\\s*([\\d,]+(?:\\.\\d+)?)");
             for (int i = 0; i < containerSize(container); i++) {
                 ItemStack stack = itemAt(container, i);
-                if (stack.isEmpty() || stack.getCustomName() == null
-                        || !cleanName(stack.getCustomName().getString()).equalsIgnoreCase(buttonName)) {
-                    continue;
+                if (!stack.isEmpty() && stack.getCustomName() != null
+                        && cleanName(stack.getCustomName().getString()).equalsIgnoreCase(buttonName)) {
+                    return unitPrice(stack);
                 }
-                var lore = stack.get(DataComponents.LORE);
-                if (lore == null) {
-                    return -1.0;
-                }
-                for (Component line : lore.lines()) {
-                    java.util.regex.Matcher matcher = unit.matcher(cleanName(line.getString()));
-                    if (matcher.find()) {
-                        try {
-                            return Double.parseDouble(matcher.group(1).replace(",", ""));
-                        } catch (NumberFormatException ignored) {
-                            return -1.0;
-                        }
-                    }
-                }
-                return -1.0;
             }
             return -1.0;
         });
         return price == null ? -1 : price;
+    }
+
+    private static final java.util.regex.Pattern UNIT_PRICE = java.util.regex.Pattern.compile(
+            "(?i)^(?:unit price|price per unit|price per item):\\s*([\\d,]+(?:\\.\\d+)?)\\s*(?:coins?)?$");
+
+    private static double unitPrice(ItemStack stack) {
+        var lore = stack.get(DataComponents.LORE);
+        return lore == null ? -1 : unitPrice(lore.lines().stream().map(Component::getString).toList());
+    }
+
+    static double unitPrice(List<String> lore) {
+        for (String line : lore) {
+            var matcher = UNIT_PRICE.matcher(cleanName(line));
+            if (matcher.matches()) {
+                try {
+                    double price = Double.parseDouble(matcher.group(1).replace(",", ""));
+                    return Double.isFinite(price) && price > 0 ? price : -1;
+                } catch (NumberFormatException ignored) {
+                    return -1;
+                }
+            }
+        }
+        return -1;
     }
 
     /** {stacks, items} of this item in the player inventory (to learn if it stacks). */
