@@ -1163,14 +1163,6 @@ public class AhScreenUtil {
         return findSlotWithText("bid now", 0, 53);
     }
 
-    public static int findConfirmBidButton() {
-        int slot = findSlotWithText("confirm bid", 0, 53);
-        if (slot >= 0) {
-            return slot;
-        }
-        return findSlotWithText("confirm", 0, 53);
-    }
-
     public static long parseCoins(String text) {
         StringBuilder digits = new StringBuilder();
         for (int i = 0; i < text.length(); i++) {

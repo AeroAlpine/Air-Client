@@ -5,8 +5,12 @@ import com.coflnet.flipper.trading.ScreenUtil;
 import com.coflnet.profit.ProfitTracker;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -23,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
 
 public final class AhBidMacro {
     private static final int MAX_PAGES = 32;
@@ -54,7 +59,7 @@ public final class AhBidMacro {
     private static volatile boolean outbidCheckPending;
     private static volatile long lastScanAt;
     private static volatile long lastOutbidAt;
-    private static volatile long lastBidPlacedAt;
+    private static volatile BidAttempt pendingBid;
     private static volatile int generation;
     private static volatile long lastBusyReportAt;
     private static volatile long rebidNotBefore;
@@ -310,14 +315,13 @@ public final class AhBidMacro {
         if (!running || message == null) {
             return;
         }
-        String lower = ScreenUtil.cleanName(message.getString()).toLowerCase(Locale.ROOT);
-        if (lower.contains("bid") && (lower.contains("placed")
-                || lower.contains("accepted"))) {
-            lastBidPlacedAt = System.currentTimeMillis();
-            AhFlipperMod.clearBidPriority();
-            System.out.println("[AH-Flipper] Bid-Bestaetigung im Chat: " + message.getString());
+        String text = ScreenUtil.cleanName(message.getString());
+        BidAttempt attempt = pendingBid;
+        if (attempt != null && attempt.acceptReceipt(text, uuidFromCommand(findRunCommand(message)))) {
+            System.out.println("[AH-Flipper] Bid-Bestaetigung im Chat: " + text);
             return;
         }
+        String lower = text.toLowerCase(Locale.ROOT);
         if (!(lower.contains("outbid you for") || lower.contains("you were outbid")
                 || lower.contains("you have been outbid")
                 || (lower.contains("outbid") && lower.contains("click"))
@@ -1166,7 +1170,14 @@ public final class AhBidMacro {
                         + details.itemName);
                 return false;
             }
-            AhItem item = AhItem.fromStackWithTooltip(AhScreenUtil.currentAuctionItem());
+            BidViewSnapshot auctionView = ScreenUtil.sync(() -> {
+                Screen screen = Minecraft.getInstance().gui.screen();
+                return new BidViewSnapshot(screen, AhScreenUtil.currentAuctionItem());
+            });
+            if (auctionView == null || !(auctionView.screen() instanceof AbstractContainerScreen<?>)) {
+                return false;
+            }
+            AhItem item = AhItem.fromStackWithTooltip(auctionView.item());
             if (item == null || item.tag == null || item.tag.isBlank()) {
                 item = apiItem;
             }
@@ -1196,13 +1207,6 @@ public final class AhBidMacro {
                 remember(details.uuid);
                 return false;
             }
-            int slot = AhScreenUtil.findBidButton();
-            if (slot < 0) {
-                System.out.println("[AH-Flipper] Bid-Macro: Submit-Bid-Button fehlt: "
-                        + item.displayName);
-                AhScreenUtil.dumpScreen();
-                return false;
-            }
             if (details.end > 0 && details.end <= System.currentTimeMillis() + 1000L) {
                 remember(details.uuid);
                 return false;
@@ -1214,8 +1218,9 @@ public final class AhBidMacro {
                 ScreenUtil.sleep(Math.max(0, bidDelay
                         + java.util.concurrent.ThreadLocalRandom.current().nextInt(-1, 2)));
             }
-            if (!submitAndConfirmBid(slot)) {
-                System.out.println("[AH-Flipper] Bid-Macro: Submit/Confirm fehlgeschlagen: "
+            BidAttempt attempt = new BidAttempt(details.uuid, item.displayName, item.count, bid);
+            if (!submitAndConfirmBid(auctionView, attempt)) {
+                System.out.println("[AH-Flipper] Bid-Macro: Gebot nicht bestätigt: "
                         + item.displayName);
                 AhScreenUtil.dumpScreen();
                 return false;
@@ -1259,57 +1264,149 @@ public final class AhBidMacro {
         }
     }
 
-    private static boolean submitAndConfirmBid(int slot) {
-        if (slot < 0) {
-            return false;
-        }
-        lastBidPlacedAt = 0;
-        ScreenUtil.clickSlot(slot, 0);
-        long deadline = System.currentTimeMillis() + 4000;
-        boolean resubmitted = false;
-        while (running && System.currentTimeMillis() < deadline) {
-            if (bidPlacedRecently(4000L)) {
-                return true;
-            }
-            int confirm = AhScreenUtil.findConfirmBidButton();
-            if (confirm >= 0) {
-                ScreenUtil.clickSlot(confirm, 0);
-                long confirmDeadline = System.currentTimeMillis() + 1200;
-                while (running && System.currentTimeMillis() < confirmDeadline) {
-                    if (bidPlacedRecently(4000L)) {
-                        return true;
-                    }
-                    if (!AhScreenUtil.isContainerOpen()) {
-                        return true;
-                    }
-                    if (AhScreenUtil.findConfirmBidButton() < 0) {
-                        return true;
-                    }
-                    ScreenUtil.sleep(100);
-                }
-                return false;
-            }
-            if (!AhScreenUtil.isContainerOpen()) {
-                return true;
-            }
-            if (AhScreenUtil.currentIsHighestBidder()) {
-                return true;
-            }
-            if (!resubmitted && System.currentTimeMillis() >= deadline - 2500) {
-                int again = AhScreenUtil.findBidButton();
-                if (again >= 0) {
-                    ScreenUtil.clickSlot(again, 0);
-                    resubmitted = true;
-                }
-            }
-            ScreenUtil.sleep(100);
-        }
-        return false;
+    private static final Pattern BID_RECEIPT = Pattern.compile(
+            "(?i)^(?:\\[Auction]\\s+)?Bid of ([0-9][0-9,]*) coins? placed for (.+)!$");
+    private static final Pattern STACK_PREFIX = Pattern.compile("(?i)^([0-9][0-9,]*)x\\s+(.+)$");
+    private static final long BID_OUTCOME_TIMEOUT_MS = 5_000L;
+
+    private record BidViewSnapshot(Screen screen, ItemStack item) {
     }
 
-    private static boolean bidPlacedRecently(long windowMs) {
-        long at = lastBidPlacedAt;
-        return at > 0 && System.currentTimeMillis() - at <= Math.max(100L, windowMs);
+    static final class BidAttempt {
+        private final String auctionUuid;
+        private final String name;
+        private final int count;
+        private final long amount;
+        private volatile boolean accepted;
+        /** Read and set on the client thread. */
+        private boolean confirmationClicked;
+
+        BidAttempt(String auctionUuid, String name, int count, long amount) {
+            this.auctionUuid = auctionUuid;
+            this.name = name;
+            this.count = Math.max(1, count);
+            this.amount = amount;
+        }
+
+        boolean acceptReceipt(String text, String receiptUuid) {
+            var receipt = BID_RECEIPT.matcher(ScreenUtil.cleanName(text));
+            if (!receipt.matches() || AhScreenUtil.parseCoins(receipt.group(1)) != amount
+                    || !receiptUuid.isBlank() && !uuidKey(auctionUuid).equals(uuidKey(receiptUuid))) {
+                return false;
+            }
+            String receiptName = receipt.group(2);
+            var stack = STACK_PREFIX.matcher(receiptName);
+            if (stack.matches()) {
+                if (AhScreenUtil.parseCoins(stack.group(1)) != count) {
+                    return false;
+                }
+                receiptName = stack.group(2);
+            }
+            if (!ScreenUtil.sameName(name, receiptName)) {
+                return false;
+            }
+            accepted = true;
+            return true;
+        }
+
+        boolean accepted(boolean sameAuctionView, boolean highestBidder, long shownBid) {
+            return accepted || sameAuctionView && highestBidder && shownBid == amount;
+        }
+
+        boolean takeConfirmation() {
+            if (confirmationClicked || accepted) {
+                return false;
+            }
+            confirmationClicked = true;
+            return true;
+        }
+    }
+
+    private static boolean submitAndConfirmBid(BidViewSnapshot auctionView, BidAttempt attempt) {
+        long deadline = System.currentTimeMillis() + BID_OUTCOME_TIMEOUT_MS;
+        int run = generation;
+        try {
+            Boolean submitted = ScreenUtil.sync(() -> {
+                if (!running || generation != run || System.currentTimeMillis() >= deadline
+                        || activeBidScreen() != auctionView.screen() || AhScreenUtil.currentIsHighestBidder()
+                        || !auctionView.item().isEmpty() && !AhPurchaseConfirmation.sameItem(
+                                auctionView.item(), AhScreenUtil.currentAuctionItem())) {
+                    return false;
+                }
+                long quotedBid = AhScreenUtil.currentRequiredBid();
+                if (quotedBid > 0 && quotedBid != attempt.amount) {
+                    return false;
+                }
+                int slot = AhScreenUtil.findBidButton();
+                if (slot < 0) {
+                    return false;
+                }
+                pendingBid = attempt;
+                return ScreenUtil.clickNow(slot, 0);
+            });
+            if (!Boolean.TRUE.equals(submitted)) {
+                return false;
+            }
+
+            while (running && generation == run && System.currentTimeMillis() < deadline) {
+                if (attempt.accepted) {
+                    return true;
+                }
+                if (Boolean.TRUE.equals(ScreenUtil.sync(() -> observeBidOutcome(auctionView, attempt, run, deadline)))) {
+                    return true;
+                }
+                ScreenUtil.sleep(100);
+            }
+            return attempt.accepted;
+        } finally {
+            if (pendingBid == attempt) {
+                pendingBid = null;
+            }
+        }
+    }
+
+    private static AbstractContainerScreen<?> activeBidScreen() {
+        Minecraft client = Minecraft.getInstance();
+        if (client.gui.screen() instanceof AbstractContainerScreen<?> screen && client.player != null
+                && client.player.containerMenu == screen.getMenu()) {
+            return screen;
+        }
+        return null;
+    }
+
+    private static boolean observeBidOutcome(BidViewSnapshot auctionView, BidAttempt attempt, int run, long deadline) {
+        if (!running || generation != run || System.currentTimeMillis() >= deadline) {
+            return false;
+        }
+        AbstractContainerScreen<?> screen = activeBidScreen();
+        if (screen == null) {
+            // Menus can close during a normal transition or after a rejected bid. Wait for a receipt.
+            return false;
+        }
+        String title = ScreenUtil.cleanName(screen.getTitle().getString());
+        if (title.equalsIgnoreCase(ScreenUtil.cleanName(auctionView.screen().getTitle().getString()))) {
+            boolean sameAuction = screen == auctionView.screen()
+                    || AhPurchaseConfirmation.sameItem(auctionView.item(), AhScreenUtil.currentAuctionItem());
+            boolean highest = sameAuction && AhScreenUtil.currentIsHighestBidder();
+            return attempt.accepted(sameAuction, highest, highest ? AhScreenUtil.currentBidPrice() : -1);
+        }
+
+        String lower = title.toLowerCase(Locale.ROOT);
+        if (lower.contains("confirm") && lower.contains("bid")) {
+            int confirm = AhScreenUtil.findSlotNamedExactly("Confirm Bid", "Confirm");
+            long quotedBid = AhScreenUtil.currentRequiredBid();
+            if (quotedBid <= 0) {
+                quotedBid = AhScreenUtil.currentBidPrice();
+            }
+            ItemStack shown = AhScreenUtil.currentAuctionItem();
+            boolean sameItem = shown.isEmpty() || auctionView.item().isEmpty()
+                    || AhPurchaseConfirmation.sameItem(auctionView.item(), shown);
+            if (confirm >= 0 && sameItem && (quotedBid <= 0 || quotedBid == attempt.amount)
+                    && attempt.takeConfirmation()) {
+                ScreenUtil.clickNow(confirm, 0);
+            }
+        }
+        return false;
     }
 
     /** Why the last {@link #bidValue} said no (for the scan report). */
