@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.DoublePredicate;
 
 public class Trader {
 
@@ -31,6 +32,7 @@ public class Trader {
     /** An open order screen is reopened after this long, in case Hypixel does not refresh it. */
     private static final long ORDERS_REFRESH_MS = 60_000L;
     private static final long CLAIM_LIST_RETRY_MS = 30_000L;
+    private static final long MAX_MARKET_AGE_MS = 120_000L;
     private static final long AH_PRIORITY_DEFAULT_MS = 60_000L;
     private static final long AH_PRIORITY_MIN_MS = 2_000L;
     private static final long AH_PRIORITY_MAX_MS = 60_000L;
@@ -949,7 +951,7 @@ public class Trader {
             cleanupGui();
             return;
         }
-        if (System.currentTimeMillis()-data.lastUpdated > 120_000) {
+        if (System.currentTimeMillis() - data.lastUpdated > MAX_MARKET_AGE_MS) {
             cleanupGui();
             return;
         }
@@ -1365,6 +1367,30 @@ public class Trader {
         }
         log("Confirm-Button nicht gefunden: " + acceptContains);
         return false;
+    }
+
+    /** Returns the confirmed unit price, or zero when the offer must be deferred. */
+    private double clickSellConfirm(DoublePredicate canSell, long timeoutMs) {
+        var origin = currentGui();
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline && !isStopRequested() && !isAhPriority()
+                && ScreenUtil.currentScreen() == ScreenUtil.BzScreen.SELL_CONFIRM) {
+            beat();
+            clickDelay();
+            long clickAt = System.currentTimeMillis();
+            ScreenUtil.SellConfirmation confirm = ScreenUtil.clickSellConfirmation(origin,
+                    price -> System.currentTimeMillis() < deadline && !isStopRequested()
+                            && !isAhPriority() && canSell.test(price));
+            if (confirm != null) {
+                if (confirm.clicked()) {
+                    lastConfirmClickAt = clickAt;
+                    return confirm.price();
+                }
+                return 0;
+            }
+            sleepOrStop(150);
+        }
+        return 0;
     }
 
     private boolean openBazaar() {
@@ -2445,6 +2471,9 @@ public class Trader {
         if (open.size() > 1) {
             List<ScreenUtil.GuiOrder> fit = mergeableOffers(open, itemName);
             if (fit.size() >= 2) {
+                if (!canReprice(fit, marketSellPrice(itemName))) {
+                    return ok;
+                }
                 if (!mergeSellOffers(fit, itemName, data)) {
                     return false;
                 }
@@ -2516,39 +2545,63 @@ public class Trader {
             Trade base = ensureTradeFor(order);
             cancelSellOffer(base, order);
             if (base.state != Trade.State.CLAIMED) {
-                break; // cancel failed: list what came back so far
+                break; // list what was returned before the failure
             }
+            resizeTrade(base, order.remaining());
             if (merged == null) {
                 merged = base;
-            } else if (base != merged) {
-                base.qty = 0;
-                base.cost = 0;
-                base.state = Trade.State.ABANDONED;
-                ledger.update(base);
+                ledger.update(merged);
+            } else {
+                mergeClaimedTrades(merged, base);
             }
             if (stopRequested) {
                 return false;
             }
         }
-        if (merged == null) {
-            return false;
-        }
-        merged.qty = ScreenUtil.countItemsInInventory(merged.displayName);
-        if (merged.qty <= 0) {
-            log("Merge: keine Items im Inventar: " + merged.displayName);
-            return false;
-        }
-        merged.cost = merged.qty * merged.buyPrice;
-        merged.state = Trade.State.CLAIMED;
-        ledger.update(merged);
-        MarketData fresh = orElse(market(), data);
-        if (!createSellOfferFromInventory(merged, fresh)) {
+        if (merged == null || !createSellOfferFromInventory(merged, orElse(market(), data))) {
             return false;
         }
         sellRepriceCooldown.put(itemName.toLowerCase(), System.currentTimeMillis());
         chat("§6[Flipper] §aMerged sell offers: §f" + merged.qty + "x " + merged.displayName
                 + " §7@ §f" + ScreenUtil.formatPrice(merged.sellPrice));
         return true;
+    }
+
+    private static void resizeTrade(Trade trade, long quantity) {
+        trade.qty = quantity;
+        trade.cost = quantity * trade.buyPrice;
+    }
+
+    private void mergeClaimedTrades(Trade batch, Trade returned) {
+        batch.cost = batch.qty * batch.buyPrice + returned.cost;
+        batch.qty += returned.qty;
+        batch.buyPrice = batch.cost / batch.qty;
+        returned.state = Trade.State.ABANDONED;
+        ledger.update(batch);
+    }
+
+    private boolean canReprice(List<ScreenUtil.GuiOrder> offers, double price) {
+        return offers.stream().allMatch(order -> {
+            Trade trade = findSellOfferTrade(order);
+            return Trade.coversCost(price, trade == null ? 0 : trade.buyPrice, cfg.taxPercent);
+        });
+    }
+
+    private double marketSellPrice(String itemName) {
+        MarketData data = market();
+        if (data == null || System.currentTimeMillis() - data.lastUpdated > MAX_MARKET_AGE_MS) {
+            return -1;
+        }
+        MarketData.Product product = productFor(itemName);
+        if (product == null || !Double.isFinite(product.bestAsk) || product.bestAsk <= 0) {
+            return -1;
+        }
+        return ownsSellPrice(itemName, product.bestAsk)
+                ? product.bestAsk : undercutPrice(product.bestAsk);
+    }
+
+    private static double undercutPrice(double bestAsk) {
+        return Math.round((bestAsk - 0.1) * 10.0) / 10.0;
     }
 
     /** Claims the coins of (partly) sold offers in the group. */
@@ -2594,6 +2647,9 @@ public class Trader {
 
     /** Cancels this sell offer and lists its items again at the current best price. */
     private boolean relistSellOffer(ScreenUtil.GuiOrder order) {
+        if (!canReprice(List.of(order), marketSellPrice(order.itemName))) {
+            return true;
+        }
         log("Sell Offer unterboten - stelle neu ein: " + order.itemName + " @ " + order.unitPrice);
         Trade base = ensureTradeFor(order);
         cancelSellOffer(base, order);
@@ -2601,8 +2657,8 @@ public class Trader {
             return false;
         }
         if (order.remaining() > 0) {
-            base.qty = order.remaining();
-            base.cost = base.qty * base.buyPrice;
+            resizeTrade(base, order.remaining());
+            ledger.update(base);
         }
         MarketData fresh = market();
         boolean listed = fresh != null && createSellOfferFromInventory(base, fresh);
@@ -2688,35 +2744,32 @@ public class Trader {
         return relistSellOffer(order);
     }
 
-    private boolean claimEntryItems(ScreenUtil.GuiOrder target, ScreenUtil.GuiOrder order, MarketData data) {
+    private boolean claimEntryItems(ScreenUtil.GuiOrder target, MarketData data) {
+        long claimed;
         manualClaimFlow = true;
-        long claimClickAt = System.currentTimeMillis();
-        boolean clicked = ScreenUtil.clickOrderSlotByIndex(target.slot, target.itemName, false, 0);
-        log(clicked ? "Klick Slot " + target.slot + " (gezielt Claim): " + target.itemName
-                : "Gezielter Claim-Klick fehlgeschlagen: " + target.itemName);
-        manualClaimFlow = false;
-        if (!clicked) {
-            return false;
+        try {
+            long claimClickAt = System.currentTimeMillis();
+            if (!ScreenUtil.clickOrderSlotByIndex(target.slot, target.itemName, false, 0)) {
+                return false;
+            }
+            claimed = waitForClaimedItems(claimClickAt, 3000, target.itemName);
+        } finally {
+            manualClaimFlow = false;
         }
-        long claimed = waitForClaimedItems(claimClickAt, 3000, target.itemName);
         if (claimed <= 0) {
             return false;
         }
-        Trade batch = new Trade();
-        batch.productId = ItemNames.productId(order.itemName);
-        batch.displayName = order.itemName;
-        batch.qty = claimed;
-        batch.buyPrice = order.unitPrice;
-        batch.sellPrice = 0;
-        batch.cost = claimed * order.unitPrice;
-        batch.state = Trade.State.CLAIMED;
-        batch.createdAt = System.currentTimeMillis();
-        ledger.add(batch);
-        chat("\u00a76[Flipper] \u00a7aClaimed: \u00a7f" + claimed + "x " + order.itemName);
-        if (data != null) {
-            createSellOfferFromInventory(batch, data);
-        }
+        listClaimedBuyEntry(target, claimed, data);
         return true;
+    }
+
+    private void listClaimedBuyEntry(ScreenUtil.GuiOrder target, long claimed, MarketData data) {
+        Trade order = ensureTradeFor(target);
+        order.buyPrice = target.unitPrice;
+        if (claimed >= order.qty) {
+            order.state = Trade.State.DONE;
+        }
+        listClaimed(addClaimed(null, order, claimed), data);
     }
 
     private boolean processBuyEntry(ScreenUtil.GuiOrder order, MarketData data) {
@@ -2725,7 +2778,6 @@ public class Trader {
             return false;
         }
         waitForOrderGuiStable(2500);
-        long start = System.currentTimeMillis();
         List<ScreenUtil.GuiOrder> fresh = scanOrdersForTrading();
         ScreenUtil.GuiOrder target = null;
         for (ScreenUtil.GuiOrder entry : fresh) {
@@ -2754,62 +2806,61 @@ public class Trader {
         }
         if (!fullyFilled && !outdated && !unprofitable && (claimable || partiallyFilled)) {
             log("Buy Order teilgefüllt - claime gefüllten Teil: " + order.itemName);
-            claimEntryItems(target, order, data);
+            claimEntryItems(target, data);
             cleanupGui();
             return true;
         }
-        if (fullyFilled && fresh.stream().anyMatch(o -> o.sellSide && canManageOrder(o) && ScreenUtil.sameName(o.itemName,order.itemName))) {
-            return claimEntryItems(target,order,data);
+        if (fullyFilled && (fresh.stream().anyMatch(o -> o.sellSide && canManageOrder(o)
+                && ScreenUtil.sameName(o.itemName, order.itemName))
+                || !Trade.coversCost(marketSellPrice(order.itemName), target.unitPrice, cfg.taxPercent))) {
+            return claimEntryItems(target, data);
         }
         if (fullyFilled && !outdated && !unprofitable) {
+            long claimedByClick;
             manualClaimFlow = true;
-            boolean clicked = ScreenUtil.clickOrderSlotByIndex(target.slot, target.itemName, false, 1);
-            log(clicked ? "Klick Slot " + target.slot + " (gezielt Flip): " + target.itemName
-                    : "Gezielter Flip-Klick fehlgeschlagen: " + target.itemName);
-            if (!clicked) {
+            try {
+                long clickedAt = System.currentTimeMillis();
+                boolean clicked = ScreenUtil.clickOrderSlotByIndex(target.slot, target.itemName, false, 1);
+                if (!clicked) {
+                    cleanupGui();
+                    return false;
+                }
+                claimedByClick = waitForClaimedItems(clickedAt, 3000, target.itemName);
+            } finally {
                 manualClaimFlow = false;
-                cleanupGui();
-                return false;
             }
-            manualClaimFlow = false;
-            long claimedByClick = claimedItemsSince(start);
             if (claimedByClick > 0) {
-                log("Klick hat " + claimedByClick + "x geclaimt - Items im Inventar: " + order.itemName);
-                Trade batch = new Trade();
-                batch.productId = ItemNames.productId(order.itemName);
-                batch.displayName = order.itemName;
-                batch.qty = claimedByClick;
-                batch.buyPrice = order.unitPrice;
-                batch.sellPrice = 0;
-                batch.cost = claimedByClick * order.unitPrice;
-                batch.state = Trade.State.CLAIMED;
-                batch.createdAt = System.currentTimeMillis();
-                ledger.add(batch);
-                createSellOfferFromInventory(batch, data);
+                listClaimedBuyEntry(target, claimedByClick, data);
                 return true;
             }
             if (waitForScreenCancel(ScreenUtil.BzScreen.ORDER_OPTIONS, 3000)) {
-                if (product != null && product.bestAsk > 0) {
-                    double targetSell = Math.round((product.bestAsk - 0.1) * 10.0) / 10.0;
-                    boolean flipped = targetSell > 0 && submitFlip(target, targetSell);
-                    if (flipped) {
-                        rememberOwnSellPrice(target.itemName,targetSell);
-                        Trade trade = ensureTradeFor(order);
+                double targetSell = marketSellPrice(target.itemName);
+                if (Trade.coversCost(targetSell, target.unitPrice, cfg.taxPercent)) {
+                    FlipResult result = submitFlip(target, targetSell);
+                    if (result == FlipResult.FLIPPED) {
+                        rememberOwnSellPrice(target.itemName, targetSell);
+                        Trade trade = ensureTradeFor(target);
+                        trade.buyPrice = target.unitPrice;
+                        resizeTrade(trade, target.amount);
                         trade.sellPrice = targetSell;
                         trade.revenue = trade.qty * targetSell * (1.0 - cfg.taxPercent / 100.0);
                         trade.state = Trade.State.SELL_OPEN;
                         trade.listedAt = System.currentTimeMillis();
                         ledger.update(trade);
-                        chat("\u00a76[Flipper] \u00a7aSell offer created (flip): \u00a7f" + order.itemName + " \u00a77@ \u00a7f" + ScreenUtil.formatPrice(targetSell));
+                        chat("§6[Flipper] §aSell offer created (flip): §f" + order.itemName
+                                + " §7@ §f" + ScreenUtil.formatPrice(targetSell));
                         cleanupGui();
                         return true;
                     }
-                    failPause("Flip fehlgeschlagen: " + order.itemName);
-                    cleanupGui();
-                    return false;
+                    if (result == FlipResult.FAILED) {
+                        failPause("Flip fehlgeschlagen: " + order.itemName);
+                        cleanupGui();
+                        return false;
+                    }
                 }
-                ScreenUtil.closeCurrentScreen();
-                jitterSleepOrStop(200, 100);
+                // A price drop during menu navigation leaves the filled order to claim next pass.
+                cleanupGui();
+                return true;
             }
         }
         String reason = outdated ? "überboten" : "nicht profitabel";
@@ -2883,8 +2934,18 @@ public class Trader {
         return best;
     }
 
+    private Trade findSellOfferTrade(ScreenUtil.GuiOrder order) {
+        // A claimed batch for this item is already in inventory, never the active sell offer.
+        return ledger.all().stream()
+                .filter(trade -> (trade.state == Trade.State.SELL_OPEN || trade.state == Trade.State.SOLD)
+                        && trade.qty == order.amount && ScreenUtil.sameName(trade.displayName, order.itemName))
+                .min(Comparator.comparingDouble(trade -> Math.abs(trade.sellPrice - order.unitPrice)))
+                .orElse(null);
+    }
+
     private Trade ensureTradeFor(ScreenUtil.GuiOrder order) {
-        Trade matched = findLedgerTrade(order.itemName, order.sellSide, order.amount);
+        Trade matched = order.sellSide ? findSellOfferTrade(order)
+                : findLedgerTrade(order.itemName, false, order.amount);
         if (matched != null) {
             return matched;
         }
@@ -2950,16 +3011,6 @@ public class Trader {
         return 0;
     }
 
-    private long claimedItemsSince(long start) {
-        for (BazaarChatListener.ChatEntry entry : BazaarChatListener.since(start)) {
-            if (entry.event != null && entry.event.type == BazaarChatEvent.Type.CLAIMED_ITEMS
-                    && entry.event.qty > 0) {
-                return entry.event.qty;
-            }
-        }
-        return 0;
-    }
-
     private boolean inventoryFullSince(long start) {
         for (BazaarChatListener.ChatEntry entry : BazaarChatListener.since(start)) {
             if (entry.event != null && entry.event.type == BazaarChatEvent.Type.INVENTORY_FULL) {
@@ -2970,20 +3021,26 @@ public class Trader {
     }
 
 
-    private boolean submitFlip(ScreenUtil.GuiOrder target, double price) {
+    private enum FlipResult { FLIPPED, DEFERRED, FAILED }
+
+    private FlipResult submitFlip(ScreenUtil.GuiOrder target, double price) {
+        if (!Trade.coversCost(price, target.unitPrice, cfg.taxPercent)) {
+            return FlipResult.DEFERRED;
+        }
         var origin = currentGui();
         long start = System.currentTimeMillis();
         long retryAt = start;
         int attempts = 0;
         boolean submitted = false, confirmed = false;
         String quote = ScreenUtil.formatPrice(price);
+        sellPendingSince = start;
         try {
             while (!isAhPriority() && System.currentTimeMillis() - start < 8000) {
                 beat();
                 for (var entry : BazaarChatListener.since(start)) {
                     var event = entry.event;
                     if (event != null && (event.type == BazaarChatEvent.Type.FLIPPED || event.type == BazaarChatEvent.Type.SELL_SETUP)
-                            && event.qty == target.amount && ScreenUtil.sameName(event.item, target.itemName)) return true;
+                            && event.qty == target.amount && ScreenUtil.sameName(event.item, target.itemName)) return FlipResult.FLIPPED;
                 }
                 var page = ScreenUtil.currentScreen();
                 if (attempts > 0 && (page == ScreenUtil.BzScreen.SIGN || SignInput.pendingText == null
@@ -2994,12 +3051,17 @@ public class Trader {
                     if (clickMenuButton(origin, "Flip Order")) attempts++;
                     retryAt = now + 500;
                 } else if (page == ScreenUtil.BzScreen.SELL_CONFIRM && !confirmed) {
-                    confirmed = clickConfirmAtomic("Sell Offer", 1200);
+                    confirmed = clickSellConfirm(quoted -> quoted == price
+                            && Trade.coversCost(quoted, target.unitPrice, cfg.taxPercent), 3000) > 0;
+                    if (!confirmed) {
+                        return FlipResult.DEFERRED;
+                    }
                 }
                 sleepOrStop(65);
             }
-            return false;
+            return FlipResult.FAILED;
         } finally {
+            sellPendingSince = 0;
             if (!isAhPriority() && quote.equals(SignInput.pendingText)) SignInput.clear();
         }
     }
@@ -3195,47 +3257,31 @@ public class Trader {
         return false;
     }
 
-    /**
-     * Cancels a sell offer of this item. With {@code exact}, the offer with that price and amount
-     * is clicked (an item can now have several offers); otherwise the first one.
-     */
+    /** Cancel only the offer whose remaining inventory and cost were checked. */
     private void cancelSellOffer(Trade trade, ScreenUtil.GuiOrder exact) {
         checkStop();
         if (!openOrdersGui()) {
             return;
         }
         waitForOrderGuiStable(2500);
-        int slot = findOrderSlotRetry(trade.displayName, true, 4000);
-        if (slot < 0) {
-            handleMissingOrder(trade, null);
+        ScreenUtil.GuiOrder target = scanOrdersForTrading().stream()
+                .filter(entry -> entry.sellSide && entry.amount == exact.amount && entry.filled == exact.filled
+                        && Math.abs(entry.unitPrice - exact.unitPrice) < 0.05
+                        && ScreenUtil.sameName(entry.itemName, exact.itemName))
+                .findFirst().orElse(null);
+        if (target == null) {
+            cleanupGui();
             return;
         }
         trade.notFoundChecks = 0;
         ledger.update(trade);
-        ScreenUtil.GuiOrder target = null;
-        if (exact != null) {
-            for (ScreenUtil.GuiOrder entry : scanOrdersForTrading()) {
-                if (entry.sellSide && entry.amount == exact.amount
-                        && Math.abs(entry.unitPrice - exact.unitPrice) < 0.05
-                        && ScreenUtil.fuzzyItemMatch(entry.itemName, exact.itemName)) {
-                    target = entry;
-                    break;
-                }
-            }
-        }
-        boolean clicked = target != null
-                ? ScreenUtil.clickOrderSlotByIndex(target.slot, target.itemName, true, 0)
-                : clickOrder(trade.displayName, true, 0, 5000, "Sell-Eintrag (Cancel): " + trade.displayName);
-        if (!clicked) {
+        if (!ScreenUtil.clickOrderSlotByIndex(target.slot, target.itemName, true, 0)) {
             failPause("Order-Eintrag nicht klickbar (Sell-Cancel): " + trade.displayName);
             return;
         }
         if (!waitForScreenCancel(ScreenUtil.BzScreen.ORDER_OPTIONS, 3000)) {
-            if (!clickOrder(trade.displayName, true, 1, 5000, "Sell-Eintrag Rechtsklick: " + trade.displayName)) {
-                failPause("Order-Options nicht erreichbar (Sell-Cancel): " + trade.displayName);
-                return;
-            }
-            if (!waitForScreenCancel(ScreenUtil.BzScreen.ORDER_OPTIONS, 3000)) {
+            if (!ScreenUtil.clickOrderSlotByIndex(target.slot, target.itemName, true, 1)
+                    || !waitForScreenCancel(ScreenUtil.BzScreen.ORDER_OPTIONS, 3000)) {
                 failPause("Order-Options nicht erreichbar (Sell-Cancel): " + trade.displayName);
                 return;
             }
@@ -3246,7 +3292,7 @@ public class Trader {
             trade.state = Trade.State.CLAIMED;
             ledger.update(trade);
             List<Double> prices = ownSellPrices.get(sellKey(trade.displayName));
-            if (prices != null && exact != null) {
+            if (prices != null) {
                 prices.removeIf(price -> Math.abs(price - exact.unitPrice) < 0.05);
             }
             chat("\u00a76[Flipper] \u00a77Sell offer cancelled for repricing: \u00a7f" + trade.displayName);
@@ -3335,11 +3381,15 @@ public class Trader {
     private boolean createSellOfferFromInventory(Trade trade, MarketData data, boolean craftOutput) {
         if (!craftOutput && isNpcTrade(trade)) return false;
         checkStop();
-        if (!craftOutput && !mergeBeforeListing(trade)) return false;
-        if (sellPendingSince == 0) {
-            sellPendingSince = System.currentTimeMillis();
+        if (!craftOutput && !mergeBeforeListing(trade)) {
+            cleanupGui();
+            return false;
         }
         MarketData fresh = orElse(market(), data);
+        if (fresh == null) {
+            cleanupGui();
+            return false;
+        }
         if (!openInventoryProduct(trade, fresh) && !searchProduct(trade.displayName, trade.productId)) {
             failPause("Item nicht gefunden (Sell): " + trade.displayName);
             return false;
@@ -3362,8 +3412,7 @@ public class Trader {
         }
         learnStacking(trade.displayName);
         long qty = trade.qty > 0 ? Math.min(trade.qty, inInventory) : inInventory;
-        trade.qty = qty;
-        trade.cost = qty * trade.buyPrice;
+        resizeTrade(trade, qty);
         ledger.update(trade);
         if (ScreenUtil.currentScreen() == ScreenUtil.BzScreen.SELL_AMOUNT) {
             setSign(String.valueOf(qty));
@@ -3379,7 +3428,7 @@ public class Trader {
             product = productFor(trade.displayName);
         }
         if (product != null && product.bestAsk > 0) {
-            double freshPrice = Math.round((product.bestAsk - 0.1) * 10.0) / 10.0;
+            double freshPrice = undercutPrice(product.bestAsk);
             if (freshPrice > 0) {
                 targetSell = freshPrice;
             }
@@ -3388,18 +3437,22 @@ public class Trader {
         // take the same price: undercutting ourselves only lowered the price step by step
         // and left several offers at different prices that later got merged.
         double bestOffer = ScreenUtil.buttonUnitPrice("Same as Best Offer");
-        if (craftOutput && (bestOffer <= 0 || !crafts.canList(trade.productId,bestOffer-.1))) {
-            sellPendingSince=0;
-            return false;
-        }
+        DoublePredicate canSell = craftOutput ? price -> crafts.canList(trade.productId, price)
+                : price -> Trade.coversCost(price, trade.buyPrice, cfg.taxPercent);
         if (bestOffer > 0 && ownsSellPrice(trade.displayName, bestOffer)
+                && canSell.test(bestOffer)
                 && clickExactName("Same as Best Offer", 0, 3000, "Same as Best Offer")) {
             log("Best Offer ist schon unsere (" + ScreenUtil.formatPrice(bestOffer)
                     + ") - gleicher Preis statt -0.1: " + trade.displayName);
-            return confirmSellOffer(trade, bestOffer);
+            return confirmSellOffer(trade, canSell);
         }
         if (bestOffer > 0) {
-            targetSell = Math.round((bestOffer - 0.1) * 10.0) / 10.0;
+            targetSell = undercutPrice(bestOffer);
+        }
+        if ((bestOffer > 0 || craftOutput) && !canSell.test(targetSell)) {
+            logSkip("Sell offer below minimum: " + trade.displayName);
+            cleanupGui();
+            return false;
         }
         boolean usedUndercut = clickByName("Best Offer -0.1", 0, 3000, "Best Offer -0.1");
         if (!usedUndercut) {
@@ -3423,8 +3476,12 @@ public class Trader {
             }
             if (usedPreset) {
                 log("Nutze Preis-Preset für: " + trade.displayName);
-                targetSell = Math.round((targetSell + 0.1) * 10.0) / 10.0;
             } else {
+                if (!canSell.test(targetSell) || bestOffer <= 0
+                        && System.currentTimeMillis() - fresh.lastUpdated > MAX_MARKET_AGE_MS) {
+                    cleanupGui();
+                    return false;
+                }
                 log("Kein Preis-Preset gefunden - nutze Sign: " + trade.displayName);
                 setSign(ScreenUtil.formatPrice(targetSell));
                 if (!clickSign(5000, "Preis-Sign (Sell)")) {
@@ -3433,7 +3490,7 @@ public class Trader {
                 }
             }
         }
-        return confirmSellOffer(trade, targetSell);
+        return confirmSellOffer(trade, canSell);
     }
 
     /** Consolidate the existing offer into inventory before posting any additional batch. */
@@ -3449,33 +3506,44 @@ public class Trader {
         if (offers.isEmpty()) return true;
         if (offers.stream().anyMatch(o -> o.coinsClaimable)) { claimSellCoins(offers); return false; }
         long returning=offers.stream().mapToLong(ScreenUtil.GuiOrder::remaining).sum();
-        if (!inventoryRoomFor(batch.displayName,returning)) return false;
-        for (var o:offers) {
-            var old=ensureTradeFor(o);
-            if(old==batch || o.remaining()==0) return false;
-            cancelSellOffer(old,o);
-            if(old.state!=Trade.State.CLAIMED) return false;
-            batch.cost+=o.remaining()*old.buyPrice;
-            batch.qty+=o.remaining();
-            batch.buyPrice=batch.cost/Math.max(1,batch.qty);
-            old.state=Trade.State.ABANDONED;
-            ledger.update(batch);
+        double price = marketSellPrice(batch.displayName);
+        if (!inventoryRoomFor(batch.displayName, returning)
+                || !Trade.coversCost(price, batch.buyPrice, cfg.taxPercent) || !canReprice(offers, price)) {
+            return false;
+        }
+        for (var offer : offers) {
+            var old = ensureTradeFor(offer);
+            if (old == batch || offer.remaining() == 0) return false;
+            cancelSellOffer(old, offer);
+            if (old.state != Trade.State.CLAIMED) return false;
+            resizeTrade(old, offer.remaining());
+            mergeClaimedTrades(batch, old);
         }
         return true;
     }
 
     /** Sell price chosen: confirm the offer and wait for Hypixel's "Sell Offer Setup!". */
-    private boolean confirmSellOffer(Trade trade, double targetSell) {
+    private boolean confirmSellOffer(Trade trade, DoublePredicate canSell) {
         if (!waitForScreenCancel(ScreenUtil.BzScreen.SELL_CONFIRM, 6000)) {
             failPause("SELL_CONFIRM nicht erreicht: " + trade.displayName);
             return false;
         }
         sleepOrStop(ScreenUtil.jitter(200));
-        if (!clickConfirmAtomic("Sell Offer", 8000)) {
-            failPause("Sell-Confirm-Button nicht gefunden: " + trade.displayName);
+        sellPendingSince = System.currentTimeMillis();
+        double targetSell;
+        boolean accepted;
+        try {
+            targetSell = clickSellConfirm(canSell, 3000);
+            accepted = targetSell > 0 && waitForConfirmChat("Sell Offer Setup!", 12_000);
+        } finally {
+            sellPendingSince = 0;
+        }
+        if (targetSell <= 0) {
+            logSkip("Sell offer could not be verified above the minimum: " + trade.displayName);
+            cleanupGui();
             return false;
         }
-        if (!waitForConfirmChat("Sell Offer Setup!", 12_000)) {
+        if (!accepted) {
             if (orderCooldownActive()) {
                 // Not our fault and not stuck: the items stay in the inventory and are
                 // listed once the cooldown is over.
@@ -3607,7 +3675,10 @@ public class Trader {
                 continue;
             }
             String name = ItemNames.displayName(entry.getKey());
-            Trade trade = ledger.firstMatching(name, Trade.State.FILLED, Trade.State.CLAIMED);
+            Trade trade = ledger.inState(Trade.State.CLAIMED).stream()
+                    .filter(held -> entry.getKey().equals(held.productId) || ScreenUtil.sameName(held.displayName, name))
+                    .max(Comparator.comparingDouble(held -> held.buyPrice))
+                    .orElse(null);
             if (trade == null) {
                 trade = new Trade();
                 trade.productId = entry.getKey();
@@ -3618,8 +3689,6 @@ public class Trader {
                 trade.qty = entry.getValue();
                 trade.cost = trade.qty * trade.buyPrice;
                 ledger.add(trade);
-            } else {
-                trade.qty = entry.getValue();
             }
             trade.sellPrice = product.bestAsk;
             result.add(trade);
@@ -3778,6 +3847,7 @@ public class Trader {
             }
             default -> troubleSince = 0; // a Bazaar action went through
         }
+        boolean managedSale = sellPendingSince > 0;
         if (event.type == BazaarChatEvent.Type.SELL_SETUP || event.type == BazaarChatEvent.Type.FLIPPED) {
             sellPendingSince = 0;
         }
@@ -3795,6 +3865,9 @@ public class Trader {
                     }
                 }
                 case SELL_SETUP, FLIPPED -> {
+                    if (managedSale) {
+                        break;
+                    }
                     Trade trade = ledger.firstMatching(event.item, Trade.State.FILLED, Trade.State.CLAIMED);
                     if (trade != null) {
                         trade.state = Trade.State.SELL_OPEN;
