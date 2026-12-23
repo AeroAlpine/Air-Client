@@ -243,7 +243,7 @@ public class AhMarketData {
             details.itemName = stringValue(json, "itemName");
             details.reforge = stringValue(json, "reforge");
             details.tier = stringValue(json, "tier");
-            details.count = json.has("count") ? json.get("count").getAsInt() : 1;
+            details.count = auctionCount(json);
             details.rawStartingBid = longValue(json, "startingBid");
             details.highestBidAmount = longValue(json, "highestBidAmount");
             details.startingBid = Math.max(details.rawStartingBid, details.highestBidAmount);
@@ -943,8 +943,7 @@ public class AhMarketData {
         }
         sold.itemName = json.has("itemName") && !json.get("itemName").isJsonNull()
                 ? json.get("itemName").getAsString() : "";
-        sold.count = json.has("count") && !json.get("count").isJsonNull()
-                ? Math.max(1, json.get("count").getAsInt()) : 1;
+        sold.count = auctionCount(json);
         sold.seller = stringValue(json, "auctioneerId");
         if (sold.seller.isBlank()) {
             sold.seller = stringValue(json, "seller");
@@ -1079,7 +1078,10 @@ public class AhMarketData {
         if (item == null || item.tag == null || item.tag.isBlank()) {
             return null;
         }
-        List<Sold> all = sold(item.tag);
+        return referenceMedian(item, sold(item.tag), System.currentTimeMillis());
+    }
+
+    static RuneStats referenceMedian(AhItem item, List<Sold> all, long now) {
         if (all.isEmpty()) {
             return null;
         }
@@ -1104,10 +1106,9 @@ public class AhMarketData {
         if (primary.isEmpty()) {
             return null;
         }
-        long now = System.currentTimeMillis();
-        long hour = robustMedian(primary, now - 60L * 60_000L);
-        long day = robustMedian(primary, now - 24L * 60L * 60_000L);
-        long week = robustMedian(primary, now - 7L * 24L * 60L * 60_000L);
+        long hour = robustMedian(primary, item.count, now - 60L * 60_000L);
+        long day = robustMedian(primary, item.count, now - 24L * 60L * 60_000L);
+        long week = robustMedian(primary, item.count, now - 7L * 24L * 60L * 60_000L);
         long reference = Long.MAX_VALUE;
         for (long value : new long[]{hour, day, week}) {
             if (value > 0) {
@@ -1119,7 +1120,7 @@ public class AhMarketData {
         }
         List<Long> prices = new ArrayList<>();
         for (Sold sale : primary) {
-            long base = sale.price - soldCoinValue(sale);
+            long base = cleanSalePrice(sale, item.count);
             if (base > 0 && (sale.end <= 0 || sale.end >= now - 7L * 24L * 60L * 60_000L)) {
                 prices.add(base);
             }
@@ -1268,19 +1269,28 @@ public class AhMarketData {
 
     public static long lowestCleanAverage(String tag, int petLevel, String petRarity,
                                           long sevenDayAverage) {
-        long week = cleanAverageWindow(tag, petLevel, petRarity,
-                7L * 24 * 60 * 60 * 1000);
-        long sevenDay = week > 0 ? week : sevenDayAverage;
-        long lowest = sevenDay > 0 ? sevenDay : Long.MAX_VALUE;
-        long day = cleanAverageWindow(tag, petLevel, petRarity, 24L * 60 * 60 * 1000);
-        if (day > 0) {
-            lowest = Math.min(lowest, day);
-        }
-        long hour = cleanAverageWindow(tag, petLevel, petRarity, 60L * 60 * 1000);
-        if (hour > 0) {
-            lowest = Math.min(lowest, hour);
-        }
-        return lowest == Long.MAX_VALUE ? 0 : lowest;
+        return lowestCleanAverage(tag, petLevel, petRarity, sevenDayAverage, 1);
+    }
+
+    public static long lowestCleanAverage(String tag, int petLevel, String petRarity,
+                                          long sevenDayAverage, int count) {
+        List<Sold> all = sold(tag);
+        long week = cleanAverageWindow(all, tag, petLevel, petRarity, count, 7L * 24 * 60 * 60 * 1000);
+        // Aggregate API prices have no stack-size breakdown. Use them only when we have
+        // no evidence of stack sales and the listing is a single item.
+        long fallback = count == 1 && !hasStackedSales(all) ? sevenDayAverage : 0;
+        long weekReference = week > 0 ? week : fallback;
+        long day = cleanAverageWindow(all, tag, petLevel, petRarity, count, 24L * 60 * 60 * 1000);
+        long hour = cleanAverageWindow(all, tag, petLevel, petRarity, count, 60L * 60 * 1000);
+        return lowestReference(lowestReference(weekReference, day), hour);
+    }
+
+    static boolean hasStackedSales(String tag) {
+        return hasStackedSales(sold(tag));
+    }
+
+    private static boolean hasStackedSales(List<Sold> sales) {
+        return sales.stream().anyMatch(sale -> sale.price > 0 && sale.count > 1);
     }
 
     public static long cleanSaleCount(String tag) {
@@ -1294,22 +1304,38 @@ public class AhMarketData {
     }
 
     public static RuneStats runeStats(String tag, int level) {
-        if (tag == null || tag.isBlank() || level <= 0) {
+        return runeStats(tag, level, 1);
+    }
+
+    public static RuneStats runeStats(String tag, int level, int count) {
+        if (tag == null || tag.isBlank() || level <= 0 || count <= 0) {
             return null;
         }
-        String key = tag.toUpperCase(Locale.ROOT) + "#" + level;
+        String key = tag.toUpperCase(Locale.ROOT) + "#" + level + "#" + count;
         long now = System.currentTimeMillis();
         RuneCache cached = RUNE_CACHE.get(key);
         if (cached != null && now - cached.at
                 < AhFlipperMod.CONFIG.analysisCacheMinutes * 60_000L) {
             return cached.stats;
         }
+        RuneStats stats = runeStats(sold(tag), level, count);
+        if (stats == null) {
+            return null;
+        }
+        RUNE_CACHE.put(key, new RuneCache(stats, now));
+        if (RUNE_CACHE.size() > 300) {
+            RUNE_CACHE.entrySet().removeIf(entry -> now - entry.getValue().at > 60_000L);
+        }
+        return stats;
+    }
+
+    static RuneStats runeStats(List<Sold> sales, int level, int count) {
         List<Long> prices = new ArrayList<>();
-        for (Sold sale : sold(tag)) {
-            if (sale.price <= 0 || AhItem.runeLevel(sale.itemName) != level) {
-                continue;
+        for (Sold sale : sales) {
+            long price = priceForCount(sale.price, sale.count, count);
+            if (price > 0 && AhItem.runeLevel(sale.itemName) == level) {
+                prices.add(price);
             }
-            prices.add(sale.price);
         }
         if (prices.isEmpty()) {
             return null;
@@ -1334,10 +1360,6 @@ public class AhMarketData {
         }
         stats.coeffVariation = average <= 0 ? 0
                 : Math.sqrt(variance / prices.size()) / average;
-        RUNE_CACHE.put(key, new RuneCache(stats, now));
-        if (RUNE_CACHE.size() > 300) {
-            RUNE_CACHE.entrySet().removeIf(entry -> now - entry.getValue().at > 60_000L);
-        }
         return stats;
     }
 
@@ -1356,6 +1378,32 @@ public class AhMarketData {
             return bin.price();
         }
         return 0;
+    }
+
+    static long binReference(String tag, String excludeUuid, int count) {
+        if (count == 1 && !hasStackedSales(tag)) {
+            return binReference(tag, excludeUuid);
+        }
+
+        // The active overview only contains the full price. Fetch the quantity for
+        // the cheapest candidates before comparing them to a stack-aware valuation.
+        long lowest = 0;
+        int checked = 0;
+        long now = System.currentTimeMillis();
+        for (ActiveBin bin : activeBins(tag)) {
+            if (bin.price() <= 0 || bin.uuid().equalsIgnoreCase(excludeUuid)
+                    || AhFlipperMod.isOwnSeller(bin.seller(), bin.playerName())) {
+                continue;
+            }
+            if (++checked > 8) {
+                break;
+            }
+            AuctionDetails details = auction(bin.uuid());
+            if (details != null && details.bin && (details.end <= 0 || details.end > now)) {
+                lowest = lowestReference(lowest, priceForCount(bin.price(), details.count, count));
+            }
+        }
+        return lowest;
     }
 
     public static long lowestComparableBin(AhItem item, String excludeUuid,
@@ -1649,9 +1697,8 @@ public class AhMarketData {
         return reference == Long.MAX_VALUE ? 0 : reference;
     }
 
-    private static long cleanAverageWindow(String tag, int petLevel, String petRarity,
-                                           long windowMs) {
-        List<Sold> all = sold(tag);
+    private static long cleanAverageWindow(List<Sold> all, String tag, int petLevel, String petRarity,
+                                           int count, long windowMs) {
         if (all.isEmpty()) {
             return 0;
         }
@@ -1663,7 +1710,8 @@ public class AhMarketData {
         long cutoff = System.currentTimeMillis() - windowMs;
         List<Long> prices = new ArrayList<>();
         for (Sold sale : all) {
-            if (sale.price <= 0 || sale.end <= 0 || sale.end < cutoff) {
+            long price = cleanSalePrice(sale, count);
+            if (price <= 0 || sale.end <= 0 || sale.end < cutoff) {
                 continue;
             }
             if (pet) {
@@ -1674,7 +1722,7 @@ public class AhMarketData {
             } else if (!isCleanSale(tag, sale)) {
                 continue;
             }
-            prices.add(sale.price);
+            prices.add(price);
         }
         int minSales = Math.max(1, AhFlipperMod.CONFIG.cleanShortWindowMinSales);
         if (prices.size() < minSales) {
@@ -1693,13 +1741,18 @@ public class AhMarketData {
     }
 
     public static AddonPrice addonAverage(String tag, SaleFilter filter) {
+        return addonAverage(tag, filter, 1);
+    }
+
+    private static AddonPrice addonAverage(String tag, SaleFilter filter, int count) {
         if (filter == null) {
             return null;
         }
         List<Long> prices = new ArrayList<>();
         for (Sold sale : sold(tag)) {
-            if (sale.price > 0 && filter.matches(sale)) {
-                prices.add(sale.price);
+            long price = priceForCount(sale.price, sale.count, count);
+            if (price > 0 && filter.matches(sale)) {
+                prices.add(price);
             }
         }
         if (prices.isEmpty()) {
@@ -1773,9 +1826,13 @@ public class AhMarketData {
     }
 
     public static AddonPrice averageForStars(String tag, int stars) {
+        return averageForStars(tag, stars, 1);
+    }
+
+    static AddonPrice averageForStars(String tag, int stars, int count) {
         int wanted = Math.max(1, stars);
         return addonAverage(tag, sale -> nbtInt(sale, "upgrade_level") >= wanted
-                || nbtInt(sale, "dungeon_item_level") >= wanted);
+                || nbtInt(sale, "dungeon_item_level") >= wanted, count);
     }
 
     public static long cleanStarPremium(String tag, AhItem item, long cleanBaseline) {
@@ -1785,7 +1842,7 @@ public class AhMarketData {
         int wanted = Math.max(1, item.stars);
         AddonPrice price = addonAverage(tag, sale -> saleStars(sale) >= wanted
                 && soldAddonValue(tag, sale)
-                < AhFlipperMod.CONFIG.comparableAddonMinCoins);
+                < AhFlipperMod.CONFIG.comparableAddonMinCoins, item.count);
         if (price == null || price.average <= cleanBaseline
                 || price.sample < AhFlipperMod.CONFIG.addonMinSalesPerWeek) {
             return 0;
@@ -1936,7 +1993,7 @@ public class AhMarketData {
             return addonAverage(tag, sale -> matchesNbtText(sale, "dye_item", product));
         }
         if (attr.contains("upgrade_level") || attr.contains("dungeon_item_level")) {
-            return averageForStars(tag, item == null ? 1 : item.stars);
+            return averageForStars(tag, item == null ? 1 : item.stars, item == null ? 1 : item.count);
         }
         if (attr.contains("modifier") || attr.contains("reforge")) {
             return averageForReforge(tag, item == null ? "" : item.reforge);
@@ -1945,50 +2002,29 @@ public class AhMarketData {
     }
 
     public static AddonPrice averageForComparable(String tag, AhItem item, long minAddonValue) {
+        return item == null ? new AddonPrice() : averageForComparable(sold(tag), item, minAddonValue);
+    }
+
+    static AddonPrice averageForComparable(List<Sold> sales, AhItem item, long minAddonValue) {
         AddonPrice diagnostics = new AddonPrice();
         if (item == null) {
             return diagnostics;
         }
         long minValue = Math.max(0, minAddonValue);
         List<Sold> matchedSales = new ArrayList<>();
-        for (Sold sale : sold(tag)) {
-            if (sale.price > 0 && matchesComparable(sale, item, minValue)) {
+        for (Sold sale : sales) {
+            if (sale.price > 0 && sale.count > 0 && matchesComparable(sale, item, minValue)) {
                 matchedSales.add(sale);
             }
         }
         diagnostics.candidates = matchedSales.size();
         Set<String> dominant = dominantSellers(matchedSales);
         List<Long> prices = new ArrayList<>();
-        int matched = 0;
-        for (Sold sale : matchedSales) {
-            if (isDominantSeller(sale, dominant)) {
-                continue;
-            }
-            matched++;
-            double extra = extraAddonBuyValue(sale, item, minValue);
-                if (extra >= sale.price * 0.50) {
-                continue;
-            }
-            long adjusted = Math.round(sale.price - extra);
-            if (adjusted > 0) {
-                prices.add(adjusted);
-            }
-        }
+        int matched = comparablePrices(matchedSales, item, minValue, dominant, prices);
         int minSample = Math.max(2, AhFlipperMod.CONFIG.comparableMinSalesPerWeek);
         if (prices.size() < minSample && !dominant.isEmpty()) {
             prices.clear();
-            matched = 0;
-            for (Sold sale : matchedSales) {
-                matched++;
-                double extra = extraAddonBuyValue(sale, item, minValue);
-            if (extra >= sale.price * 0.50) {
-                    continue;
-                }
-                long adjusted = Math.round(sale.price - extra);
-                if (adjusted > 0) {
-                    prices.add(adjusted);
-                }
-            }
+            matched = comparablePrices(matchedSales, item, minValue, Set.of(), prices);
         }
         if (prices.isEmpty()) {
             return diagnostics;
@@ -2017,6 +2053,25 @@ public class AhMarketData {
         diagnostics.sample = kept;
         diagnostics.excluded = matched - kept;
         return diagnostics;
+    }
+
+    private static int comparablePrices(List<Sold> sales, AhItem item, long minValue,
+                                        Set<String> excludedSellers, List<Long> prices) {
+        int matched = 0;
+        for (Sold sale : sales) {
+            if (isDominantSeller(sale, excludedSellers)) {
+                continue;
+            }
+            matched++;
+            double extra = extraAddonBuyValue(sale, item, minValue);
+            if (extra < sale.price * 0.50) {
+                long adjusted = priceForCount(sale.price - extra, sale.count, item.count);
+                if (adjusted > 0) {
+                    prices.add(adjusted);
+                }
+            }
+        }
+        return matched;
     }
 
     private static boolean matchesComparable(Sold sale, AhItem item, long minValue) {
@@ -2426,7 +2481,8 @@ public class AhMarketData {
         }
         List<Long> prices = new ArrayList<>();
         for (Sold sale : sold) {
-            if (sale.price <= 0) {
+            long price = priceForCount(sale.price, sale.count, 1);
+            if (price <= 0) {
                 continue;
             }
             if (pet) {
@@ -2437,7 +2493,7 @@ public class AhMarketData {
             } else if (cleanOnly && !isCleanSale(tag, sale)) {
                 continue;
             }
-            prices.add(sale.price);
+            prices.add(price);
         }
         if (prices.size() < 5) {
             return null;
@@ -2636,13 +2692,25 @@ public class AhMarketData {
         return !value.isBlank() && !"0".equals(value) && !"false".equalsIgnoreCase(value);
     }
 
-    private static long robustMedian(List<Sold> sales, long cutoff) {
+    private static long cleanSalePrice(Sold sale, int count) {
+        return priceForCount(sale.price - soldCoinValue(sale), sale.count, count);
+    }
+
+    /** Converts a whole-auction price to the equivalent total for the target stack. */
+    static long priceForCount(double total, int sourceCount, int targetCount) {
+        if (!Double.isFinite(total) || total <= 0 || sourceCount <= 0 || targetCount <= 0) {
+            return 0;
+        }
+        return Math.round(total / sourceCount * targetCount);
+    }
+
+    private static long robustMedian(List<Sold> sales, int count, long cutoff) {
         List<Long> prices = new ArrayList<>();
         for (Sold sale : sales) {
             if (sale.price <= 0 || (sale.end > 0 && sale.end < cutoff)) {
                 continue;
             }
-            long base = sale.price - soldCoinValue(sale);
+            long base = cleanSalePrice(sale, count);
             if (base > 0) {
                 prices.add(base);
             }
@@ -2691,6 +2759,10 @@ public class AhMarketData {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private static int auctionCount(JsonObject auction) {
+        return (int) Math.clamp(longValue(auction, "count"), 1L, Integer.MAX_VALUE);
     }
 
     private static long longValue(JsonObject json, String key) {

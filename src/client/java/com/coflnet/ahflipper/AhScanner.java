@@ -146,12 +146,11 @@ public final class AhScanner {
         if (AhFlipperMod.CONFIG.isBlockedItem(entry.tag, "")) {
             return;
         }
-        long fee = Math.round(entry.value()
-                * (AhFlipperMod.CONFIG.ahFeePercent / 100.0));
         AhMarketData.Analysis clean = AhMarketData.analysis(entry.tag, "&Clean=true");
-        if (clean == null) {
+        if (clean == null || clean.totalSales < AhFlipperMod.CONFIG.minCleanSales) {
             return;
         }
+        boolean stackedSales = AhMarketData.hasStackedSales(entry.tag);
         long sevenDayAverage = clean.avgPrice > 0
                 ? Math.round(clean.avgPrice) : clean.medianPrice;
         long cleanAverageBase = AhMarketData.lowestCleanAverage(entry.tag, 0, "",
@@ -170,25 +169,37 @@ public final class AhScanner {
             if (maxPrice > 0 && bin.price() > maxPrice) {
                 continue;
             }
-            long estimatedProfit = entry.value() - fee - bin.price();
-            double estimatedPercent = bin.price() > 0
-                    ? estimatedProfit * 100.0 / bin.price() : -1;
-            if (estimatedPercent < AhFlipperMod.CONFIG.minProfitPercent) {
-                continue;
-            }
-            if (clean.totalSales < AhFlipperMod.CONFIG.minCleanSales
-                    || clean.coeffVariation > AhFlipperMod.CONFIG.maxDeviationPercent / 100.0) {
-                continue;
-            }
             long cleanAverage = cleanAverageBase;
-            long cleanBin = AhMarketData.binReference(entry.tag, bin.uuid());
-            long reference = AhMarketData.lowestReference(cleanAverage, cleanBin);
-            if (reference > 0) {
-                cleanAverage = reference;
+            double cleanCv = clean.coeffVariation;
+            int count = 1;
+            if (stackedSales) {
+                AhMarketData.AuctionDetails details = AhMarketData.auction(bin.uuid());
+                if (details == null || !details.bin) {
+                    continue;
+                }
+                AhItem item = AhItem.fromAuction(details);
+                count = item.count;
+                AhMarketData.RuneStats prices = item.isRune()
+                        ? AhMarketData.runeStats(item.tag, item.runeLevel, count)
+                        : AhMarketData.referenceMedian(item);
+                if (prices == null || prices.median <= 0) {
+                    continue;
+                }
+                cleanAverage = prices.median;
+                cleanCv = prices.coeffVariation;
             }
-            long cleanValue = cleanAverage > 0 ? cleanAverage : entry.value();
+            long marketValue = stackedSales ? cleanAverage : entry.value();
+            double feeRate = AhFlipperMod.CONFIG.ahFeePercent / 100.0;
+            long estimatedProfit = marketValue - Math.round(marketValue * feeRate) - bin.price();
+            if (estimatedProfit * 100.0 / bin.price() < AhFlipperMod.CONFIG.minProfitPercent
+                    || cleanCv > AhFlipperMod.CONFIG.maxDeviationPercent / 100.0) {
+                continue;
+            }
+            long cleanBin = AhMarketData.binReference(entry.tag, bin.uuid(), count);
+            long reference = AhMarketData.lowestReference(cleanAverage, cleanBin);
+            long cleanValue = reference > 0 ? reference : marketValue;
             long cleanProfit = cleanValue
-                    - Math.round(cleanValue * (AhFlipperMod.CONFIG.ahFeePercent / 100.0))
+                    - Math.round(cleanValue * feeRate)
                     - bin.price();
             double cleanPercent = bin.price() > 0 ? cleanProfit * 100.0 / bin.price() : -1;
             if (cleanPercent < AhFlipperMod.CONFIG.minProfitPercent) {

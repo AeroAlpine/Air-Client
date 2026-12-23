@@ -379,7 +379,7 @@ public final class AhLiveScanner {
                 long sevenDayAverage = clean.avgPrice > 0
                         ? Math.round(clean.avgPrice) : clean.medianPrice;
                 long cleanAverage = AhMarketData.lowestCleanAverage(candidate.tag,
-                        candidate.petLevel, candidate.petRarity, sevenDayAverage);
+                        candidate.petLevel, candidate.petRarity, sevenDayAverage, item.count);
                 candidate.cleanAverage = cleanAverage;
                 candidate.cleanSales = cleanSales;
                 candidate.cleanCv = clean.coeffVariation;
