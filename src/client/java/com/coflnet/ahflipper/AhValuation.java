@@ -149,9 +149,9 @@ public class AhValuation {
                     runeTag = derived;
                 }
             }
-            AhMarketData.RuneStats rune = AhMarketData.runeStats(runeTag, item.runeLevel);
+            AhMarketData.RuneStats rune = AhMarketData.runeStats(runeTag, item.runeLevel, item.count);
             if (rune == null && runeTag != null && runeTag.startsWith("RUNE_")) {
-                rune = AhMarketData.runeStats("UNIQUE_" + runeTag, item.runeLevel);
+                rune = AhMarketData.runeStats("UNIQUE_" + runeTag, item.runeLevel, item.count);
             }
             if (rune == null || rune.sales <= 0 || rune.median <= 0) {
                 est.source = "rune-lvl-" + item.runeLevel + " no-data";
@@ -180,7 +180,7 @@ public class AhValuation {
             return est;
         }
         long cleanAverage = cleanRef.median;
-        long bin = pet ? 0 : AhMarketData.binReference(item.tag, excludeUuid);
+        long bin = pet ? 0 : AhMarketData.binReference(item.tag, excludeUuid, item.count);
         long reference = AhMarketData.lowestReference(cleanAverage, bin);
         if (reference <= 0) {
             reference = cleanAverage;

@@ -53,7 +53,7 @@ public class AhAnalyzer {
             result.buyable = false;
             return result;
         }
-        AhMarketData.RuneStats stats = AhMarketData.runeStats(item.tag, item.runeLevel);
+        AhMarketData.RuneStats stats = AhMarketData.runeStats(item.tag, item.runeLevel, item.count);
         if (stats == null || stats.sales < 2 || stats.median <= 0) {
             result.reasons.add("Rune-Level " + item.runeLevel
                     + " ohne ausreichende Verkäufe");
@@ -154,13 +154,13 @@ public class AhAnalyzer {
         long sevenDayAverage = clean.avgPrice > 0
                 ? Math.round(clean.avgPrice) : clean.medianPrice;
         long cleanAverage = AhMarketData.lowestCleanAverage(item.tag, item.petLevel,
-                item.petRarity, sevenDayAverage);
+                item.petRarity, sevenDayAverage, item.count);
         AhMarketData.RuneStats cleanRef = AhMarketData.referenceMedian(item);
         if (cleanRef != null && cleanRef.median > 0) {
             cleanAverage = cleanRef.median;
             cleanSales = Math.max(cleanSales, cleanRef.sales);
         }
-        long cleanBin = pet ? 0 : AhMarketData.binReference(item.tag, excludeUuid);
+        long cleanBin = pet ? 0 : AhMarketData.binReference(item.tag, excludeUuid, item.count);
         long reference = AhMarketData.lowestReference(cleanAverage, cleanBin);
         if (reference > 0) {
             System.out.println("[AH-Flipper] Referenz " + item.tag + ": CleanAvg="
@@ -225,7 +225,7 @@ public class AhAnalyzer {
             check.label = "Stars " + item.stars + "+";
             check.attribute = "upgrade_level";
             check.sales = countStars(sold, item.stars);
-            AhMarketData.AddonPrice starPrice = AhMarketData.averageForStars(item.tag, item.stars);
+            AhMarketData.AddonPrice starPrice = AhMarketData.averageForStars(item.tag, item.stars, item.count);
             if (starPrice != null && starPrice.average > cleanAverage && cleanAverage > 0
                     && starPrice.sample >= AhFlipperMod.CONFIG.addonMinSalesPerWeek) {
                 check.value = starPrice.average - cleanAverage;
