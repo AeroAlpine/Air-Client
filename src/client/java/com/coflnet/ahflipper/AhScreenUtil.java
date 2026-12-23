@@ -7,6 +7,7 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.Container;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.IntFunction;
 
 public class AhScreenUtil {
 
@@ -474,10 +476,17 @@ public class AhScreenUtil {
     }
 
     public static String seller(AbstractContainerScreen<?> container) {
+        return seller(containerSize(container), slot -> itemAt(container, slot));
+    }
+
+    static String seller(Container container) {
+        return seller(container.getContainerSize(), container::getItem);
+    }
+
+    private static String seller(int size, IntFunction<ItemStack> itemAt) {
         String found = null;
-        int size = containerSize(container);
         for (int i = 0; i < size && found == null; i++) {
-            for (String line : loreLines(itemAt(container, i))) {
+            for (String line : loreLines(itemAt.apply(i))) {
                 String plain = ScreenUtil.cleanName(line).trim();
                 if (plain.startsWith("Seller:")) {
                     found = plain.substring("Seller:".length()).trim();
@@ -592,7 +601,11 @@ public class AhScreenUtil {
     }
 
     public static long priceAt(AbstractContainerScreen<?> container, int slot) {
-        for (String line : loreLines(itemAt(container, slot))) {
+        return itemPrice(itemAt(container, slot));
+    }
+
+    static long itemPrice(ItemStack item) {
+        for (String line : loreLines(item)) {
             String plain = ScreenUtil.cleanName(line).trim();
             if (plain.startsWith("Buy it now:") || plain.startsWith("Price:") || plain.startsWith("Cost:")) {
                 long parsed = parseCoins(plain);
@@ -1202,7 +1215,7 @@ public class AhScreenUtil {
         return container.getMenu().getItems().size();
     }
 
-    private static ItemStack itemAt(AbstractContainerScreen<?> container, int index) {
+    static ItemStack itemAt(AbstractContainerScreen<?> container, int index) {
         if (container.getMenu() instanceof ChestMenu chest) {
             return chest.getContainer().getItem(index);
         }
