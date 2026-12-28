@@ -115,7 +115,7 @@ You can use Glass, Solid or Impasto with either layout.
 
 ### Support Premium Players
 
-If you want to help out the maintainers, look for **Support Premium Players** in **Auction Flipper → Flipping**. The setting starts on and asks for permission before any support purchase. You can turn it off at any time.
+If you want to help out the maintainers, look for **Support Premium Players** in **Auction Flipper → Flipping**. This setting is off by default. Air Client asks for confirmation when you turn it on. You can turn it off at any time.
 
 When you allow support purchases, Auto-Buy can spend your SkyBlock coins on extra BIN auctions from a list of premium sellers the project can update remotely. By default, it can accept trades with an estimated loss of up to 10% after fees. Actual proceeds depend on resale, and the purchases can happen before you've earned any profit from regular flips. The client labels these trades **Premium Support** in chat.
 

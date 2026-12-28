@@ -44,10 +44,12 @@ public final class AhProtectedBiddersTest {
                 "premium relist never equals the purchase price");
 
         AhFlipperConfig defaults = new AhFlipperConfig();
-        check(defaults.premiumLossFlip, "support setting defaults to on");
+        check(!defaults.premiumLossFlip, "support setting defaults to off");
         check(!defaults.hasPremiumSupportConsent(), "new users must confirm support purchases");
 
         Gson gson = new Gson();
+        check(!gson.fromJson("{}", AhFlipperConfig.class).premiumLossFlip,
+                "configs without a support setting default to off");
         AhFlipperConfig legacy = gson.fromJson("{\"premiumLossFlip\":true}", AhFlipperConfig.class);
         check(!legacy.hasPremiumSupportConsent(), "old enabled settings do not grant consent");
         legacy.premiumLossFlipConfirmed = true;

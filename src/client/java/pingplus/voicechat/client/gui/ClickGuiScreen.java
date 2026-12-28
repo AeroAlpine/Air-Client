@@ -825,7 +825,7 @@ public final class  ClickGuiScreen extends Screen {
                     AhFlipperMod::togglePremiumSupport);
             optionLabel(skyblock, "Helps support the maintainers.");
             optionLabel(skyblock, "Extra buys from premium sellers may lose coins.");
-            optionLabel(skyblock, "On by default. Asks for permission before buying.");
+            optionLabel(skyblock, "Off by default. Asks for permission when enabled.");
             toggle(skyblock,"Glass",()->AhFlipperMod.CONFIG.ahPanelGlass,()-> {
                 AhFlipperMod.CONFIG.ahPanelGlass=!AhFlipperMod.CONFIG.ahPanelGlass;
                 AhFlipperMod.CONFIG.save();

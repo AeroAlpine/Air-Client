@@ -395,7 +395,7 @@ final class SkyblockModules {
                             AhFlipperMod::isAutoBuyOn, AhFlipperMod::toggleAutoBuy)
                     .toggle("Support Premium Players", "Want to help out the maintainers? Auto-buy may spend "
                                     + "your coins on extra auctions from selected premium sellers, at a possible loss. "
-                                    + "Starts on and asks for permission before any support purchase.",
+                                    + "Off by default. Turning it on requires confirmation.",
                             AhFlipperMod::isPremiumSupportEnabled, AhFlipperMod::togglePremiumSupport)
                     .slider("Min profit", "Only flips that make at least this much after tax.", 0, 100, 1, "%",
                             () -> c.minProfitPercent, v -> {

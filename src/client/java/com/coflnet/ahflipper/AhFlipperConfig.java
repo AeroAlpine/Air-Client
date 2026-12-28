@@ -92,7 +92,7 @@ public class AhFlipperConfig {
     public long liveMinPrice = 2_000_000L;
     public double liveMaxBankrollFraction = 0.8;
     /** PREMIUM-LOSS-FLIP: extra loss-tolerant buy for non-premium accounts. */
-    public volatile boolean premiumLossFlip = true;
+    public volatile boolean premiumLossFlip = false;
     public volatile boolean premiumLossFlipConfirmed;
     public boolean premiumLossFlipNonPremiumOnly = true;
     public int premiumLossFlipAfterMin = 4;
