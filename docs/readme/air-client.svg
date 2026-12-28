@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-.25 -1.5 24 24">
+  <title>Air Client</title>
+  <!-- Same geometry and gradients as wing() in tools/AirIcons.java. -->
+  <defs>
+    <linearGradient id="wing" gradientUnits="userSpaceOnUse" x1="0" y1="3" x2="16" y2="19">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#5eceff"/>
+    </linearGradient>
+    <linearGradient id="accent" gradientUnits="userSpaceOnUse" x1="7" y1="22" x2="15" y2="14">
+      <stop stop-color="#1b80df"/>
+      <stop offset="1" stop-color="#8af1ff"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#wing)">
+    <polygon points="0,21 13,2 16.3,2 11.4,11.8 5.7,21"/>
+    <polygon points="17.2,4.7 23.5,21 18,21 14.4,10.5"/>
+  </g>
+  <polygon fill="url(#accent)" points="7.7,21 13.4,12.5 15,17"/>
+</svg>
