@@ -35,6 +35,8 @@
 with pathfinding, an Experiment Table solver and investment tools together with a full
 client toolkit: ESP, Xray, KillAura, a customizable HUD and built-in voice chat.
 
+Note: We are not affiliated in any way with *airclient* on Modrinth
+
 ## Screenshots
 
 Air opens in **Flat UI** with frosted glass. Choose **Render → Glass & layout**
