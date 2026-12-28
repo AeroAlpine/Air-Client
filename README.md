@@ -1,4 +1,7 @@
-<h1 align="center">Air Client</h1>
+<h1 align="center">
+  <img src="src/client/resources/assets/voicechat/icon.png" width="40" height="40" align="absmiddle" alt="" />
+  Air Client
+</h1>
 
 <p align="center"><strong>Hypixel SkyBlock macro, Bazaar flipper and AH flipper in one free Fabric client.</strong></p>
 
