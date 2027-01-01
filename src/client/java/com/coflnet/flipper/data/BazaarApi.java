@@ -43,6 +43,14 @@ public class BazaarApi {
                 if (bids != null && bids.size() > 0) {
                     JsonObject top = bids.get(0).getAsJsonObject();
                     product.bestBid = top.get("pricePerUnit").getAsDouble();
+                    var levels = new java.util.ArrayList<MarketData.Product.Bid>();
+                    for (var entryBid : bids) {
+                        if (!entryBid.isJsonObject()) continue;
+                        var level = entryBid.getAsJsonObject();
+                        levels.add(new MarketData.Product.Bid(num(level, "pricePerUnit"), (long) num(level, "amount")));
+                    }
+                    levels.sort(java.util.Comparator.comparingDouble(MarketData.Product.Bid::price).reversed());
+                    product.bids = java.util.List.copyOf(levels);
                     product.bestBidVolume = top.get("amount").getAsDouble();
                     product.bestBidOrders = top.get("orders").getAsDouble();
                     if (bids.size() > 1) {

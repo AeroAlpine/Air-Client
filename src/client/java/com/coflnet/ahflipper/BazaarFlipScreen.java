@@ -63,17 +63,19 @@ public final class BazaarFlipScreen extends MarketWindow {
         BazaarFlipTracker.start();
         layoutTable();
         int footerY = panelY + panelHeight - 24;
-        addRenderableWidget(actionButton(panelX + 8, footerY, 78, 18, () -> "Refresh",
+        addRenderableWidget(actionButton(panelX + 8, footerY, 58, 18, () -> "Refresh",
                 BazaarFlipTracker::requestRefresh));
-        addRenderableWidget(actionButton(panelX + 92, footerY, 110, 18,
+        addRenderableWidget(actionButton(panelX + 72, footerY, 104, 18,
                 () -> "Sort: " + BazaarFlipTracker.Sort.of(FlipperMod.CONFIG.flipsSort).label,
                 this::cycleSort));
-        addRenderableWidget(actionButton(panelX + 208, footerY, 96, 18, () -> "AH Investments",
+        addRenderableWidget(actionButton(panelX + 182, footerY, 96, 18, () -> "AH Investments",
                 () -> {
                     AhInvestmentTracker.start();
                     minecraft.gui.setScreen(new AhInvestmentScreen().withParent(parent));
                 }));
-        addRenderableWidget(actionButton(panelX + panelWidth - 86, footerY, 78, 18,
+        addRenderableWidget(actionButton(panelX + 284, footerY, 64, 18, () -> "Terminal",
+                AhFlipperMod::openTerminal));
+        addRenderableWidget(actionButton(panelX + panelWidth - 66, footerY, 58, 18,
                 () -> "Close", this::onClose));
     }
 

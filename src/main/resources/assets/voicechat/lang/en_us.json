@@ -20,6 +20,7 @@
   "keybinding.coflmod.npc_flipper": "NPC Flipper",
   "key.category.coflnet.npc_flipper": "Air NPC Flipper",
   "keybinding.coflmod.investment": "Investment GUI",
+  "keybinding.coflmod.terminal": "Open Market Terminal",
   "keybinding.coflmod.firesale": "Fire Sale GUI",
   "keybinding.coflmod.blacklist_hovered": "Blacklist hovered item",
   "keybinding.coflmod.mouse_ungrab": "Release mouse",

@@ -440,3 +440,11 @@ tasks.register('simExport') {
         println "Simulation launch written to ${out}"
     }
 }
+
+tasks.register('terminalTest', JavaExec) {
+    dependsOn voiceTestClasses, clientClasses
+    classpath = sourceSets.voiceTest.runtimeClasspath
+    mainClass = 'com.coflnet.terminal.TerminalTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn 'terminalTest' }

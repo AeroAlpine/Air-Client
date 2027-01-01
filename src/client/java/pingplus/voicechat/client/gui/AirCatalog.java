@@ -40,7 +40,10 @@ final class AirCatalog {
                 BooleanSupplier enabled, Runnable toggle, List<Group> groups) {
         boolean on() { return enabled != null && enabled.getAsBoolean(); }
         boolean switchable() { return toggle != null; }
-        boolean worldOnly() { return category==Category.SKYBLOCK || category==Category.MINING || category==Category.TRADING; }
+        boolean worldOnly() {
+            return category==Category.SKYBLOCK || category==Category.MINING
+                    || (category==Category.TRADING && !id.equals("terminal"));
+        }
     }
 
     final List<Item> items = new ArrayList<>();
@@ -284,6 +287,7 @@ final class AirCatalog {
                 .group("Trading")
                 .key("Auction Flipper","",AhFlipperMod::toggleKey).key("Bazaar Flipper","",FlipperMod::toggleKey)
                 .key("NPC Flipper","",NpcFlipper::toggleKey).key("Lowballing","",LowballingMod::toggleKey)
+                .key("Market Terminal","Open the SkyBlock market terminal.",AhFlipperMod::terminalKey)
                 .key("Investment GUI","",AhFlipperMod::investKey).key("Fire Sale GUI","",AhFlipperMod::fireSaleKey)
                 .key("Block hovered item","",AhFlipperMod::blacklistKey);
         for (var group:b.groups) for (var setting:group.settings()) keys.add((Key)setting);

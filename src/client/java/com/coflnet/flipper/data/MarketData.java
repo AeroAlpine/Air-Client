@@ -9,6 +9,8 @@ public class MarketData {
 
     public static class Product {
         public String productId;
+        public record Bid(double price, long quantity) {}
+        public java.util.List<Bid> bids = java.util.List.of();
         public record Ask(double price, long quantity) {}
         public java.util.List<Ask> asks = java.util.List.of();
         public double instantCost(long quantity) {

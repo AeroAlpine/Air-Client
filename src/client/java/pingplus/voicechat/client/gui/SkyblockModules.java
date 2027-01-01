@@ -210,7 +210,8 @@ final class SkyblockModules {
     static final List<Module> MODULES = List.of(
             experimentTable(), visuals(), itemValue(), panelStyle(),
             combat(),
-            auctionFlipper(), autoBid(), bazaarFlipper(), collectionTracker(), lowballing(), investments(), bazaarFlips(), fireSale(),
+            marketTerminal(), auctionFlipper(), autoBid(), bazaarFlipper(), collectionTracker(), lowballing(),
+            investments(), bazaarFlips(), fireSale(),
             commissionBot(), commissions(), oreHelper(), dwarvenAlerts(), dwarvenOverview(),
             pathfinder(), failsafe(), slayer(), interactionLogger());
 
@@ -368,6 +369,16 @@ final class SkyblockModules {
     }
 
     // ---------------------------------------------------------------- Trading
+
+    private static Module marketTerminal() {
+        return new Module("terminal", "Market Terminal",
+                "Explore Bazaar and Auction House prices, charts and market depth.",
+                Section.TRADING, () -> new ItemStack(Items.SPYGLASS), null, null, b ->
+                b.group("SkyBlock markets")
+                        .action("Market Terminal", "Browse prices without placing orders or starting trackers.",
+                                "Open", AhFlipperMod::openTerminal)
+                        .key("Terminal key", "Open the terminal during play.", AhFlipperMod::terminalKey));
+    }
 
     private static Module collectionTracker() {
         return new Module("collections", "Collection Tracker",

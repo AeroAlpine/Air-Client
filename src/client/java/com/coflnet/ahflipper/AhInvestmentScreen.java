@@ -61,7 +61,9 @@ public final class AhInvestmentScreen extends MarketWindow {
                 AhFlipperMod::openFireSaleGui));
         addRenderableWidget(actionButton(panelX + 188, footerY, 90, 18, "Bazaar Flips",
                 () -> minecraft.gui.setScreen(new BazaarFlipScreen().withParent(parent))));
-        addRenderableWidget(actionButton(panelX + panelWidth - 86, footerY, 78, 18,
+        addRenderableWidget(actionButton(panelX + 284, footerY, 64, 18, "Terminal",
+                AhFlipperMod::openTerminal));
+        addRenderableWidget(actionButton(panelX + panelWidth - 66, footerY, 58, 18,
                 "Close", this::onClose));
     }
 

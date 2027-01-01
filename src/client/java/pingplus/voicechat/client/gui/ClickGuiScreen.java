@@ -440,6 +440,7 @@ public final class  ClickGuiScreen extends Screen {
         keyButton(keys, "Killaura", VoicechatClient.killAuraKey());
         keyButton(keys, "Combat", pingplus.voicechat.client.FollowFeature.toggleKey());
         keyButton(keys, "Auction Flipper", AhFlipperMod.toggleKey());
+        keyButton(keys, "Market Terminal", AhFlipperMod.terminalKey());
         keyButton(keys, "Investment GUI", AhFlipperMod.investKey());
         keyButton(keys, "Fire Sale GUI", AhFlipperMod.fireSaleKey());
         keyButton(keys, "Bazaar Flipper", FlipperMod.toggleKey());
@@ -495,6 +496,7 @@ public final class  ClickGuiScreen extends Screen {
     /** Classic floating categories from before the dedicated SkyBlock menu. */
     private void buildLegacyInvestmentCategory() {
         Category investment = category("INVESTMENT", "AH, Bazaar & Fire Sale investments");
+        actionButton(investment,"Market Terminal",AhFlipperMod::openTerminal);
         toggle(investment,"Investment Tracker",()->AhFlipperMod.CONFIG.investmentGui,()->{
             boolean enable=!AhFlipperMod.CONFIG.investmentGui;
             AhFlipperMod.CONFIG.investmentGui=enable;
@@ -1591,6 +1593,7 @@ public final class  ClickGuiScreen extends Screen {
         if (AhFlipperMod.toggleKey() != null) AhFlipperMod.toggleKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_F9));
         if (FlipperMod.toggleKey() != null) FlipperMod.toggleKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_F7));
         if (LowballingMod.toggleKey() != null) LowballingMod.toggleKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_F6));
+        if (AhFlipperMod.terminalKey() != null) AhFlipperMod.terminalKey().setKey(AhFlipperMod.terminalKey().getDefaultKey());
         if (AhFlipperMod.investKey() != null) AhFlipperMod.investKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_F10));
         if (AhFlipperMod.fireSaleKey() != null) AhFlipperMod.fireSaleKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_F8));
         if (AhFlipperMod.mouseUngrabKey() != null) AhFlipperMod.mouseUngrabKey().setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_LEFT_ALT));

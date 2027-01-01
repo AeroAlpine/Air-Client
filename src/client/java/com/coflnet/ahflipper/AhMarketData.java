@@ -41,7 +41,7 @@ public class AhMarketData {
     private static final Map<String, ReforgeValueCache> REFORGE_VALUE_CACHE = new ConcurrentHashMap<>();
     private static final Object HTTP_LOCK = new Object();
     private static long lastRequestAt;
-    private static volatile MarketCache marketCache;
+    private static volatile MarketSnapshot marketCache;
 
     public static class Sold {
         public long price;
@@ -201,7 +201,11 @@ public class AhMarketData {
     private record ReforgeValueCache(long value, long at) {
     }
 
-    private record MarketCache(Map<String, MarketEntry> entries, long at) {
+    public record MarketSnapshot(Map<String, MarketEntry> entries, long at, boolean stale) {
+        private static MarketSnapshot fallback(MarketSnapshot cache) {
+            return cache == null ? new MarketSnapshot(Map.of(), 0, true)
+                    : new MarketSnapshot(cache.entries, cache.at, true);
+        }
     }
 
     public static void trimInvestmentCaches() {
@@ -840,15 +844,20 @@ public class AhMarketData {
     }
 
     public static Map<String, MarketEntry> market() {
+        return marketSnapshot().entries();
+    }
+
+    /** Includes the original fetch time even when returning cached data after an outage. */
+    public static MarketSnapshot marketSnapshot() {
         long now = System.currentTimeMillis();
-        MarketCache cache = marketCache;
+        MarketSnapshot cache = marketCache;
         long ttl = Math.max(1, AhFlipperMod.CONFIG.scanPriceRefreshMinutes) * 60_000L;
         if (cache != null && now - cache.at < ttl) {
-            return cache.entries;
+            return cache;
         }
         String body = get(BASE + "/prices/change");
         if (body == null) {
-            return cache != null ? cache.entries : Map.of();
+            return MarketSnapshot.fallback(cache);
         }
         try {
             JsonObject json = JsonParser.parseString(body).getAsJsonObject();
@@ -868,12 +877,38 @@ public class AhMarketData {
                     entries.put(entry.tag, entry);
                 }
             }
-            marketCache = new MarketCache(entries, now);
-            return entries;
+            if (entries.isEmpty()) return MarketSnapshot.fallback(cache);
+            var snapshot = new MarketSnapshot(entries, now, false);
+            marketCache = snapshot;
+            return snapshot;
         } catch (Exception e) {
             System.out.println("[AH-Flipper] Marktpreis-Fehler: " + e.getMessage());
-            return cache != null ? cache.entries : Map.of();
+            return MarketSnapshot.fallback(cache);
         }
+    }
+
+    public record PriceSample(long time, double average, double min, double max, double volume) {}
+
+    /** Keep fractional Bazaar prices and use the same throttling as other SkyCofl readers. */
+    public static List<PriceSample> weeklyPrices(String tag) {
+        String body = get(BASE + "/item/price/" + enc(tag) + "/history/week");
+        if (body == null) return List.of();
+        List<PriceSample> result = new ArrayList<>();
+        try {
+            for (JsonElement element : JsonParser.parseString(body).getAsJsonArray()) {
+                if (!element.isJsonObject()) continue;
+                JsonObject sample = element.getAsJsonObject();
+                try {
+                    result.add(new PriceSample(parseTime(stringValue(sample, "time")), doubleValue(sample, "avg"),
+                            doubleValue(sample, "min"), doubleValue(sample, "max"), doubleValue(sample, "volume")));
+                } catch (NumberFormatException | UnsupportedOperationException | IllegalStateException ignored) {
+                    // A malformed interval shouldn't hide the rest of the week.
+                }
+            }
+        } catch (com.google.gson.JsonParseException | IllegalStateException ignored) {
+            return List.of();
+        }
+        return result;
     }
 
     public static List<Sold> sold(String tag) {

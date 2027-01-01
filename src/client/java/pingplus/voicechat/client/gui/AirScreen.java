@@ -1,5 +1,6 @@
 package pingplus.voicechat.client.gui;
 
+import com.coflnet.ahflipper.AhFlipperMod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -211,6 +212,7 @@ public final class AirScreen extends Screen {
         entries.add(new Command("Profiles","",this::profiles));
         entries.add(new Command("HUD editor","",this::hud));
         entries.add(new Command("Voice chat","",this::voice));
+        entries.add(new Command("Open Market Terminal","Trading",AhFlipperMod::openTerminal));
         entries.add(new Command("Keybinds","",()->navigate(Category.KEYBINDS.ordinal())));
         entries.add(new Command(AirUi.reduced()?"Enable motion":"Reduce motion","",AirUi::toggleMotion));
         entries.add(new Command("Legacy UI","",this::legacy));

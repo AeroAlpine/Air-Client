@@ -1,0 +1,27 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+allprojects {
+    afterEvaluate {
+        loom.runs.configureEach {
+            programArguments.set(programArguments.get().findAll { !['--quickPlayMultiplayer', 'hypixel.net'].contains(it) })
+        }
+        if (project == rootProject) {
+            tasks.named('processGametestResources') {
+                outputs.upToDateWhen { false }
+                doLast {
+                    def file = new File(destinationDir, 'fabric.mod.json')
+                    def data = new JsonSlurper().parse(file)
+                    data.entrypoints['fabric-client-gametest'] = ['com.coflnet.terminal.TerminalGameTest']
+                    file.text = JsonOutput.prettyPrint(JsonOutput.toJson(data))
+                }
+            }
+        }
+        tasks.configureEach {
+            if (name == 'runClientGameTest') {
+                jvmArgs '-Dairclient.updater.disable=true'
+                if (project.hasProperty('terminalLive')) jvmArgs '-Dair.terminal.live=true'
+            }
+        }
+    }
+}

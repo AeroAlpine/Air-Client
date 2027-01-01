@@ -23,12 +23,33 @@
 <p align="center">
   <a href="https://github.com/AeroAlpine/Air-Client/releases"><strong>Download</strong></a>
   · <a href="https://discord.gg/7PtUe2CThA"><strong>Discord</strong></a>
+  · <a href="#air-terminal">Market Terminal</a>
   · <a href="#screenshots">UI demos</a>
   · <a href="#features">Features</a>
   · <a href="#installation">Installation</a>
   · <a href="#hotkeys">Hotkeys</a>
   · <a href="#faq">FAQ</a>
 </p>
+
+## Air Terminal
+
+In a build from this branch, press **J** to open the SkyBlock market terminal. Search for a Bazaar item or an auction,
+inspect its price history and see how many units are available at each Bazaar price.
+
+[![Enchanted Diamond in Air Terminal with seven days of candlesticks, a depth-shaded order book and a market heatmap](docs/readme/terminal-candles.png)](docs/readme/terminal-candles.png)
+
+| Bazaar depth | Market heatmap |
+| :---: | :---: |
+| [![Cumulative bid and ask quantities by price level](docs/readme/terminal-depth.png)](docs/readme/terminal-depth.png) | [![SkyBlock items colored by price change](docs/readme/terminal-heatmap.png)](docs/readme/terminal-heatmap.png) |
+| **Craft Lab** | **Paper portfolio** |
+| [![Recipe costs, proceeds and gross margins](docs/readme/terminal-craft.png)](docs/readme/terminal-craft.png) | [![Manual positions, unrealized profit and price alerts](docs/readme/terminal-portfolio.png)](docs/readme/terminal-portfolio.png) |
+
+*Captured in Minecraft 26.2 with fictional quotes. Select an image for full size.*
+
+The terminal is read-only. Star items, set price targets, or compare a moving-average
+strategy with holding. Alerts run while the terminal is open. [See the controls and calculations](docs/TERMINAL.md).
+
+## About Air Client
 
 **Air Client** is an open-source Minecraft Fabric client for **Hypixel SkyBlock**. It brings a
 **Bazaar flipper**, an **Auction House (AH) flipper**, auto-bidding, lowballing, a combat macro
@@ -103,6 +124,7 @@ You can use Glass, Solid or Impasto with either layout.
 
 | Module | What it does |
 | --- | --- |
+| **Market Terminal** | Press **J** for charts, Bazaar depth, Auction House estimates, watchlists, price alerts, backtesting, crafting margins and a paper portfolio. |
 | **Bazaar Flipper** | Places buy orders and sell offers, always 0.1 coins better than the best price. Limits for total investment, per session and per item, Bazaar daily limit tracking, item mode for picking your own items, and filters for coins/hour, margin, weekly volume and price swings. |
 | **Bazaar Flips** | Live list of the best Bazaar flips right now, sorted by coins per hour, using the same filters as the bot. |
 | **Auction Flipper (AH flipper)** | Finds underpriced BIN auctions, buys them and lists them again for profit. Minimum profit after tax, bankroll limit, lowest-BIN checks and an item blocklist (press **K** on an item). See [Support Premium Players](#support-premium-players) for the separate support purchases. |
@@ -176,6 +198,7 @@ settings and profiles. See the [interface guide](docs/CLICKGUI.md) for details.
 | **G** | HUD editor |
 | **V** | Voice chat menu |
 | **Caps Lock / M** | Push to talk / mute |
+| **J** | Open the [Market Terminal](docs/TERMINAL.md) |
 | **F7** | Bazaar Flipper on/off |
 | **F9** | Auction Flipper on/off |
 | **F6** | Lowballing on/off |

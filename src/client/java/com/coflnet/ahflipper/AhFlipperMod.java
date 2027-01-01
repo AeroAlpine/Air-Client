@@ -5,6 +5,7 @@ import com.coflnet.flipper.FlipperMod;
 import com.coflnet.flipper.trading.ScreenUtil;
 import com.coflnet.lowballing.LowballingMod;
 import com.coflnet.profit.ProfitTracker;
+import com.coflnet.terminal.TerminalScreen;
 
 import com.coflnet.flipper.trading.SignInput;
 import com.coflnet.flipper.trading.Trader;
@@ -37,6 +38,7 @@ public class AhFlipperMod {
     public static final AhFlipperConfig CONFIG = AhFlipperConfig.load();
     private static KeyMapping toggleKey;
     private static KeyMapping investKey;
+    private static KeyMapping terminalKey;
     private static KeyMapping fireSaleKey;
     private static KeyMapping blacklistKey;
     private static KeyMapping mouseUngrabKey;
@@ -201,6 +203,9 @@ public class AhFlipperMod {
             if (toggleKey.consumeClick()) {
                 toggle();
             }
+            if (terminalKey.consumeClick() && client.gui.screen() == null && client.player != null) {
+                openTerminal();
+            }
             if (investKey.consumeClick()) {
                 openInvestmentGui();
             }
@@ -260,6 +265,16 @@ public class AhFlipperMod {
 
     public static KeyMapping investKey() {
         return investKey;
+    }
+
+    public static KeyMapping terminalKey() {
+        return terminalKey;
+    }
+
+    /** Open from the game or a menu without enabling any of the background trackers. */
+    public static void openTerminal() {
+        Minecraft client = Minecraft.getInstance();
+        client.gui.setScreen(new TerminalScreen(client.gui.screen()));
     }
 
     public static KeyMapping fireSaleKey() {
@@ -350,6 +365,11 @@ public class AhFlipperMod {
                 "keybinding.coflmod.investment",
                 InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_F10,
+                category));
+        terminalKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "keybinding.coflmod.terminal",
+                InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_J,
                 category));
         fireSaleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "keybinding.coflmod.firesale",
