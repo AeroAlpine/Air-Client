@@ -33,7 +33,8 @@
 
 ## Air Terminal
 
-In a build from this branch, press **J** to open the SkyBlock market terminal. Search for a Bazaar item or an auction,
+In [Air Client 0.5.8](https://github.com/AeroAlpine/Air-Client/releases/tag/v0.5.8) or later,
+press **J** to open the SkyBlock market terminal. Search for a Bazaar item or an auction,
 inspect its price history and see how many units are available at each Bazaar price.
 
 [![Enchanted Diamond in Air Terminal with seven days of candlesticks, a depth-shaded order book and a market heatmap](docs/readme/terminal-candles.png)](docs/readme/terminal-candles.png)
